@@ -47,6 +47,9 @@ class Expense(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     # unique per-entry key sent by the phone, so retries never create duplicates
     client_key = models.CharField(max_length=64, blank=True, null=True, editable=False)
+    # set when this entry was made by Lend & borrow (money given/taken or paid back)
+    loan = models.ForeignKey("Loan", on_delete=models.CASCADE, null=True, blank=True,
+                             related_name="entries", editable=False)
 
     class Meta:
         ordering = ["-date", "-created_at"]
@@ -125,3 +128,30 @@ class ProfilePhoto(models.Model):
 
     def __str__(self):
         return f"{self.user.username} photo"
+
+
+def sync_loan_entries(loan):
+    """Keep a loan's income/expense entries in step with the loan.
+
+    Lent:     giving the money is an expense, getting it back is income.
+    Borrowed: taking the money is income, paying it back is an expense.
+    """
+    lent = loan.kind == "lent"
+    out_kind, back_kind = ("expense", "income") if lent else ("income", "expense")
+    category = "lent" if lent else "borrowed"
+    opening_note = f"Lent to {loan.person}" if lent else f"Borrowed from {loan.person}"
+    back_note = f"{loan.person} paid back" if lent else f"Paid back {loan.person}"
+
+    # entries are matched by kind, so a loan that switches lent/borrowed is still handled
+    Expense.objects.update_or_create(
+        user=loan.user, loan=loan, kind=out_kind,
+        defaults={"amount": loan.amount, "date": loan.date, "note": opening_note[:200], "category": category},
+    )
+    if loan.settled:
+        Expense.objects.update_or_create(
+            user=loan.user, loan=loan, kind=back_kind,
+            defaults={"amount": loan.amount, "date": loan.settled_on or date.today(),
+                      "note": back_note[:200], "category": category},
+        )
+    else:
+        loan.entries.filter(kind=back_kind).delete()

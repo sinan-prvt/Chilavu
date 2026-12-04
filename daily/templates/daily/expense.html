@@ -799,11 +799,17 @@ html.locked body{overflow:hidden}
         <span class="pcam"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
         <input type="file" id="phFile" accept="image/*" hidden></label>
       <div class="pinfo">
-        <b>{{ user.get_full_name|default:user.username|title }}</b>
-        <span>@{{ user.username }}{% if user.email %} · {{ user.email }}{% endif %}</span>
+        <b id="pfName">{{ user.get_full_name|default:user.username|title }}</b>
+        <span id="pfSub">@{{ user.username }}{% if user.email %} · {{ user.email }}{% endif %}</span>
         <small>Member since {{ user.date_joined|date:"M Y" }}{% if user.is_staff %} · <i class="pbadge">Admin</i>{% endif %}</small>
-        <span class="phact"><button class="linkbtn" type="button" onclick="$('phFile').click()">Change photo</button><button class="linkbtn" type="button" id="phDel" hidden style="color:var(--red)">Remove</button></span>
+        <span class="phact"><button class="linkbtn" type="button" onclick="$('phFile').click()">Change photo</button><button class="linkbtn" type="button" id="phDel" hidden style="color:var(--red)">Remove</button><button class="linkbtn" type="button" id="pfEditBtn">Edit profile</button></span>
       </div>
+    </div>
+    <div class="card set" id="pfForm" hidden>
+      <div class="srow">Name<input class="field" id="pfInName" maxlength="300" autocomplete="name" placeholder="Your name" value="{{ user.get_full_name }}"></div>
+      <div class="srow">Username<input class="field" id="pfInUser" maxlength="150" autocomplete="username" autocapitalize="off" value="{{ user.username }}"></div>
+      <div class="srow">Email<input class="field" id="pfInEmail" type="email" maxlength="254" autocomplete="email" placeholder="Optional" value="{{ user.email }}"></div>
+      <div class="srow"><button class="linkbtn" type="button" id="pfCancel">Cancel</button><button class="linkbtn" type="button" id="pfSave">Save profile</button></div>
     </div>
     {% if user.is_staff %}
     <h2>Admin</h2>
@@ -1083,7 +1089,7 @@ function txRow(t){
   const d=t.date===TODAY?"Today":new Date(t.date+"T00:00").toLocaleDateString('en',{day:'numeric',month:'short'});
   const tm=t.created_at?new Date(t.created_at).toLocaleTimeString("en",{hour:"numeric",minute:"2-digit"}):"";
   const inc=t.kind==="income";
-  return `<button class="tx ${inc?"is-inc":""}" data-id="${t.id}" style="--c:${inc?"#16c25f":colorFor(t.note)}" onclick="if(!this.dataset.swiped)openSheet(${t.id})">${badge(t.note)}<div class="mid"><b>${esc(t.note)||"Untitled"}</b><small>${d}${t.date===TODAY&&tm?`<i class="dot"></i>${tm}`:""}</small></div><div class="amt ${inc?"in":""}"><b>${inc?"+":"−"}${money(t.amount)}</b><span class="${t.pending?"pend":""}">${t.pending?"Waiting to sync":inc?"Income":"Spent"}</span></div></button>`;
+  return `<button class="tx ${inc?"is-inc":""}" data-id="${t.id}" style="--c:${inc?"#16c25f":colorFor(t.note)}" onclick="if(!this.dataset.swiped)openSheet(${t.id})">${badge(t.note)}<div class="mid"><b>${esc(t.note)||"Untitled"}</b><small>${d}${t.date===TODAY&&tm?`<i class="dot"></i>${tm}`:""}</small></div><div class="amt ${inc?"in":""}"><b>${inc?"+":"−"}${money(t.amount)}</b><span class="${t.pending?"pend":""}">${t.pending?"Waiting to sync":t.loan?(t.category==="lent"?(inc?"Lend · back":"Lend"):(inc?"Borrow":"Borrow · repaid")):inc?"Income":"Spent"}</span></div></button>`;
 }
 
 /* tilt */
@@ -1161,6 +1167,20 @@ $("phFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f
 $("phDel").onclick=async()=>{if(!confirm("Remove your profile photo?"))return;
   try{const r=await fetch("/api/photo/",{method:"DELETE",headers:{"X-CSRFToken":csrf},credentials:"same-origin"});if(!r.ok)throw 0;
     setPhotos(null);toast("Photo removed")}catch(e){toast("Couldn't remove photo","Please try again","err")}};
+/* ---------- edit profile (every user) ---------- */
+$("pfEditBtn").onclick=()=>{$("pfForm").hidden=!$("pfForm").hidden;if(!$("pfForm").hidden)$("pfInName").focus()};
+$("pfCancel").onclick=()=>{$("pfForm").hidden=true};
+$("pfSave").onclick=async()=>{
+  const body={name:$("pfInName").value.trim(),username:$("pfInUser").value.trim(),email:$("pfInEmail").value.trim()};
+  const b=$("pfSave");b.disabled=true;
+  try{const r=await fetch("/api/profile/",{method:"POST",headers:{"Content-Type":"application/json","X-CSRFToken":csrf},body:JSON.stringify(body),credentials:"same-origin"});
+    const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Please try again");
+    const nm=d.name||d.username;$("pfName").textContent=nm.split(" ").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(" ");
+    $("pfSub").textContent="@"+d.username+(d.email?" · "+d.email:"");
+    $("pfInName").value=d.name;$("pfInUser").value=d.username;$("pfInEmail").value=d.email;
+    $("pfForm").hidden=true;toast("Profile updated",nm)}
+  catch(err){toast("Couldn't save profile",err.message,"err")}
+  b.disabled=false};
 /* settings */
 function fillSettings(){$("setBudget").value=+WALLET.monthly_budget||"";$("setCur").value=WALLET.currency;$("themeT").classList.toggle("on",document.documentElement.dataset.theme==="dark")}
 async function saveWallet(){try{WALLET=await api("/api/wallet/","POST",{monthly_budget:+$("setBudget").value||0,currency:$("setCur").value});toast("Settings saved","Your changes are live");renderHome()}catch(e){toast("Could not save","Check your connection","err")}}
@@ -1784,16 +1804,19 @@ $("lSave").onclick=async()=>{
   if(!(amt>0)){toast("Enter an amount","","err");$("lAmt").focus();return}
   try{const l=await api("/api/loans/","POST",{kind:lKind,person,amount:amt.toFixed(2),note:$("lNote").value.trim(),date:$("lDate").value||TODAY});
     LOANS.unshift(l);$("lPerson").value="";$("lAmt").value="";$("lNote").value="";$("lDate").value=TODAY;
-    renderLoans();renderLoanRow();lsSet("cacheLoans",JSON.stringify(LOANS));
+    renderLoans();renderLoanRow();lsSet("cacheLoans",JSON.stringify(LOANS));reloadTX();
     toast("Saved",lKind==="lent"?`${person} owes you ${fmt0(amt)}`:`You owe ${person} ${fmt0(amt)}`)}
   catch(e){toast("Could not save",navigator.onLine?"Please try again":"You're offline","err")}
 };
+/* a loan adds/removes income & expense entries on the server: pull them in */
+async function reloadTX(){try{const t=await apiRaw("/api/expenses/");if(t){TX=t;sortTX();refresh();cacheData()}
+  if(typeof refreshWallet==="function")refreshWallet()}catch(e){}}
 async function settleLoan(id,val){const l=LOANS.find(x=>x.id===id);if(!l)return;vib();
-  try{Object.assign(l,await api(`/api/loans/${id}/`,"PUT",{settled:val}));renderLoans();renderLoanRow();
+  try{Object.assign(l,await api(`/api/loans/${id}/`,"PUT",{settled:val}));renderLoans();renderLoanRow();reloadTX();
     toast(val?"Settled":"Marked open",`${l.person} · ${fmt0(l.amount)}`,val?"ok":"info");if(val)confetti(innerWidth/2,innerHeight/2)}
   catch(e){toast("Could not update","","err")}}
-async function delLoan(id){const l=LOANS.find(x=>x.id===id);if(!l||!confirm(`Delete this entry for ${l.person}?`))return;
-  try{await api(`/api/loans/${id}/`,"DELETE");LOANS=LOANS.filter(x=>x.id!==id);renderLoans();renderLoanRow();toast("Deleted",l.person,"info")}
+async function delLoan(id){const l=LOANS.find(x=>x.id===id);if(!l||!confirm(`Delete this entry for ${l.person}? Its income/expense entries are removed too.`))return;
+  try{await api(`/api/loans/${id}/`,"DELETE");LOANS=LOANS.filter(x=>x.id!==id);renderLoans();renderLoanRow();reloadTX();toast("Deleted",l.person,"info")}
   catch(e){toast("Could not delete","","err")}}
 loadLoans();
 
@@ -1827,7 +1850,10 @@ addEventListener("offline",updateNet);
 setInterval(syncOutbox,30000);
 /* pending entries can't be edited until they sync */
 const _openSheet=openSheet;openSheet=function(id=null,kind){const t=id&&TX.find(x=>x.id===id);
-  if(t&&t.pending){toast("Waiting to sync","You can edit it once you're online","info");return}return _openSheet(id,kind)};
+  if(t&&t.pending){toast("Waiting to sync","You can edit it once you're online","info");return}
+  if(t&&t.loan){toast("From Lend & borrow","Change or delete it there","info");go("loans");return}return _openSheet(id,kind)};
+const _softDelete=softDelete;softDelete=function(id){const t=TX.find(x=>x.id===id);
+  if(t&&t.loan){refresh();toast("From Lend & borrow","Delete it there","info");go("loans");return}return _softDelete(id)};
 /* after the first load: cache data, or fall back to the cache when offline */
 (async function offlineInit(){
   for(let i=0;i<40&&!TX.length&&navigator.onLine;i++)await new Promise(r=>setTimeout(r,100)); // wait for the normal load

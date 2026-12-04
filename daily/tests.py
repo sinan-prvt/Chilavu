@@ -58,3 +58,63 @@ class ProfilePhotoTests(_TC):
 
     def test_profile_page_has_picker(self):
         self.assertContains(self.client.get("/"), 'id="phFile"')
+
+
+import json as _json
+from daily.models import Expense as _Expense, Loan as _Loan
+
+
+class ProfileEditTests(_TC):
+    def setUp(self):
+        self.u = _User.objects.create_user("plain", password="x-pass-123")
+        _User.objects.create_user("taken", password="x-pass-123")
+        self.client.force_login(self.u)
+
+    def post(self, **data):
+        return self.client.post("/api/profile/", _json.dumps(data), content_type="application/json")
+
+    def test_regular_user_can_edit_profile(self):
+        self.assertContains(self.client.get("/"), 'id="pfEditBtn"')
+        r = self.post(name="Asha Menon", username="asha", email="asha@example.com")
+        self.assertEqual(r.status_code, 200)
+        self.u.refresh_from_db()
+        self.assertEqual((self.u.first_name, self.u.last_name, self.u.username, self.u.email),
+                         ("Asha", "Menon", "asha", "asha@example.com"))
+
+    def test_rejects_taken_username_and_bad_email(self):
+        self.assertEqual(self.post(name="", username="TAKEN", email="").status_code, 400)
+        self.assertEqual(self.post(name="", username="plain", email="nope").status_code, 400)
+
+
+class LoanEntryTests(_TC):
+    def setUp(self):
+        self.u = _User.objects.create_user("lender", password="x-pass-123")
+        self.client.force_login(self.u)
+
+    def entries(self):
+        return sorted(_Expense.objects.filter(user=self.u).values_list("kind", "amount", "note"))
+
+    def test_lend_is_expense_and_repayment_is_income(self):
+        r = self.client.post("/api/loans/", {"kind": "lent", "person": "Ravi", "amount": "500"})
+        loan = r.json()["id"]
+        self.assertEqual(self.entries(), [("expense", 500, "Lent to Ravi")])
+        self.client.put(f"/api/loans/{loan}/", _json.dumps({"settled": True}), content_type="application/json")
+        self.assertEqual(self.entries(), [("expense", 500, "Lent to Ravi"), ("income", 500, "Ravi paid back")])
+        self.client.put(f"/api/loans/{loan}/", _json.dumps({"settled": False}), content_type="application/json")
+        self.assertEqual(self.entries(), [("expense", 500, "Lent to Ravi")])
+        self.client.delete(f"/api/loans/{loan}/")
+        self.assertEqual(self.entries(), [])
+
+    def test_borrow_is_income_and_repayment_is_expense(self):
+        loan = self.client.post("/api/loans/", {"kind": "borrowed", "person": "Anu", "amount": "200"}).json()["id"]
+        self.assertEqual(self.entries(), [("income", 200, "Borrowed from Anu")])
+        self.client.put(f"/api/loans/{loan}/", _json.dumps({"settled": True}), content_type="application/json")
+        self.assertEqual(self.entries(), [("expense", 200, "Paid back Anu"), ("income", 200, "Borrowed from Anu")])
+
+    def test_loan_entries_cannot_be_edited_from_expenses(self):
+        self.client.post("/api/loans/", {"kind": "lent", "person": "Ravi", "amount": "50"})
+        e = _Expense.objects.get(user=self.u)
+        self.assertEqual(self.client.get("/api/expenses/").json()[0]["loan"], e.loan_id)
+        self.assertEqual(self.client.delete(f"/api/expenses/{e.pk}/").status_code, 400)
+        r = self.client.put(f"/api/expenses/{e.pk}/", _json.dumps({"amount": "1"}), content_type="application/json")
+        self.assertEqual(r.status_code, 400)

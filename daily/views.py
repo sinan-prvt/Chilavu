@@ -322,13 +322,18 @@ class ExpenseListApi(APIView):
 class ExpenseDetailApi(APIView):
     def put(self, request, pk):
         obj = get_object_or_404(Expense, pk=pk, user=request.user)
+        if obj.loan_id:
+            return Response({"detail": LOAN_ENTRY_MSG}, status=400)
         s = ExpenseSerializer(obj, data=request.data, partial=True)
         s.is_valid(raise_exception=True)
         s.save()
         return Response(s.data)
 
     def delete(self, request, pk):
-        get_object_or_404(Expense, pk=pk, user=request.user).delete()
+        obj = get_object_or_404(Expense, pk=pk, user=request.user)
+        if obj.loan_id:
+            return Response({"detail": LOAN_ENTRY_MSG}, status=400)
+        obj.delete()
         return Response(status=204)
 
 
@@ -651,8 +656,11 @@ def forgot_password_page(request):
 
 # ---------- LEND & BORROW ----------
 
-from .models import Loan
+from django.db import transaction
+from .models import Loan, sync_loan_entries
 from .serializers import LoanSerializer
+
+LOAN_ENTRY_MSG = "This entry comes from Lend & borrow. Change or delete it there."
 
 
 @method_decorator(login_required, name="dispatch")
@@ -663,7 +671,9 @@ class LoanListApi(APIView):
     def post(self, request):
         s = LoanSerializer(data=request.data)
         s.is_valid(raise_exception=True)
-        s.save(user=request.user)
+        with transaction.atomic():
+            loan = s.save(user=request.user)
+            sync_loan_entries(loan)
         return Response(s.data, status=201)
 
 
@@ -676,10 +686,12 @@ class LoanDetailApi(APIView):
             data["settled_on"] = date.today().isoformat() if data["settled"] else None
         s = LoanSerializer(loan, data=data, partial=True)
         s.is_valid(raise_exception=True)
-        s.save()
+        with transaction.atomic():
+            sync_loan_entries(s.save())
         return Response(s.data)
 
     def delete(self, request, pk):
+        # its income/expense entries go with it (on_delete=CASCADE)
         get_object_or_404(Loan, pk=pk, user=request.user).delete()
         return Response(status=204)
 
@@ -855,3 +867,56 @@ def admin_user_photo(request, pk):
     _staff_only(request)
     p = get_object_or_404(ProfilePhoto, user_id=pk)
     return HttpResponse(bytes(p.image), content_type=p.content_type)
+
+
+# ---------- EDIT PROFILE (every user) ----------
+
+from django.contrib.auth.validators import UnicodeUsernameValidator
+from django.core.validators import validate_email
+
+
+@login_required
+@require_POST
+def profile_update(request):
+    """Let any signed-in user change their own name, username and email."""
+    try:
+        data = json.loads(request.body or b"{}")
+    except ValueError:
+        return JsonResponse({"error": "Bad request"}, status=400)
+    u = request.user
+    errors = {}
+
+    name = str(data.get("name", "")).strip()
+    first, _, last = name.partition(" ")
+    if len(first) > 150 or len(last.strip()) > 150:
+        errors["name"] = "Name is too long."
+
+    username = str(data.get("username", u.username)).strip()
+    if not username:
+        errors["username"] = "Username can't be empty."
+    elif len(username) > 150:
+        errors["username"] = "Username is too long."
+    else:
+        try:
+            UnicodeUsernameValidator()(username)
+        except ValidationError:
+            errors["username"] = "Use only letters, numbers and @ . + - _"
+        else:
+            taken = get_user_model().objects.filter(username__iexact=username).exclude(pk=u.pk).exists()
+            if taken:
+                errors["username"] = "That username is already taken."
+
+    email = str(data.get("email", "")).strip()
+    if email:
+        try:
+            validate_email(email)
+        except ValidationError:
+            errors["email"] = "Enter a valid email."
+
+    if errors:
+        return JsonResponse({"error": next(iter(errors.values())), "fields": errors}, status=400)
+
+    u.first_name, u.last_name = first, last.strip()
+    u.username, u.email = username, email
+    u.save(update_fields=["first_name", "last_name", "username", "email"])
+    return JsonResponse({"name": u.get_full_name(), "username": u.username, "email": u.email})

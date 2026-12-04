@@ -26,6 +26,7 @@ from .views import (
     admin_toggle_user,
     profile_photo,
     admin_user_photo,
+    profile_update,
 )
 
 urlpatterns = [
@@ -47,6 +48,7 @@ urlpatterns = [
     path("api/loans/<int:pk>/", LoanDetailApi.as_view(), name="loan-detail"),
 
     path("api/photo/", profile_photo, name="profile-photo"),
+    path("api/profile/", profile_update, name="profile-update"),
 
     # admin dashboard (staff only)
     path("dashboard/", admin_dashboard, name="admin-dashboard"),
