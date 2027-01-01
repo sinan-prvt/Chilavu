@@ -1,5 +1,5 @@
 /* Chilavu service worker: offline shell + daily reminder */
-const CACHE = "chilavu-v10";
+const CACHE = "chilavu-v11";
 const LAUNCH = "/?source=pwa";   /* the manifest start_url */
 const SHELL = ["/", "/signin/", "/static/daily/icons/icon-192.png"];
 
@@ -7,8 +7,16 @@ self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== "chilavu-settings").map(k => caches.delete(k))))
-    .then(() => self.clients.claim()));
+  e.waitUntil((async () => {
+    const old = (await caches.keys()).filter(k => k !== CACHE && k !== "chilavu-settings");
+    await Promise.all(old.map(k => caches.delete(k)));
+    await self.clients.claim();
+    if (!old.length) return;   /* first install: the open page is already current */
+    /* app update: the open home page came from the old cache, so reload it.
+       Not awaited: the reload's own fetch waits for this activation to finish. */
+    for (const c of await self.clients.matchAll({ type: "window" }))
+      if (isHome(new URL(c.url))) c.navigate(c.url).catch(() => {});
+  })());
 });
 
 /* App launch: show the cached home page instantly and refresh it in the background
