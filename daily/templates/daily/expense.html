@@ -729,12 +729,6 @@ html.locked body{overflow:hidden}
       <span class="lr-go">›</span>
     </button>
 
-    <button class="card loanrow" id="salRow" style="display:none" onclick="go('salary')">
-      <span class="lr-ic" style="background:linear-gradient(145deg,#f9b94a,#e08a00)">₹</span>
-      <span class="lr-t"><small>Salary to come</small><b id="salRowT"></b></span>
-      <span class="lr-go">›</span>
-    </button>
-
     <div class="card streak" id="streakBox">
       <div class="shd">
         <div class="flame" id="flame"></div>
@@ -790,7 +784,7 @@ html.locked body{overflow:hidden}
         <div class="card mini"><small id="sDueL">Still to be paid</small><b id="sDue">—</b></div>
         <div class="card mini"><small>Received so far</small><b class="g" id="sGot">—</b></div>
       </div>
-      <small style="display:block;color:var(--muted);font-size:12px;margin-top:10px">Salary is kept separate. It is not counted in your income, spending or balance.</small>
+      <small style="display:block;color:var(--muted);font-size:12px;margin-top:10px">This page is separate. Nothing you add here changes your income, spending or balance.</small>
       <h2>Add to a month</h2>
       <div class="card lform">
         <div class="kind2 lkind" id="sKind"><button data-k="pay" class="on">I received</button><button data-k="cut">Deduction</button><i class="kpill"></i></div>
@@ -1903,10 +1897,10 @@ const monName=m=>new Date(m+"-01T00:00").toLocaleDateString("en",{month:"long",y
 function setSalary(rows){if(!rows)return;SALARY=rows;lsSet("cacheSalary",JSON.stringify(rows));renderSalary()}
 async function loadSalary(){try{setSalary(await apiRaw("/api/salary/"))}
   catch(e){if(!SALARY.length)try{SALARY=JSON.parse(lsGet("cacheSalary")||"[]");renderSalary()}catch(_){}}}
-/* salary-like income typed in before, or added by a monthly repeat, that could be moved into the ledger */
+/* salary-like income typed in before, or added by a monthly repeat, that no month uses yet */
 function salaryMatches(m){
   const [y,mo]=m.month.split("-").map(Number),next=iso(new Date(y,mo,15)).slice(0,7);
-  return +m.balance>0?INC().filter(t=>!t.loan&&!t.pending&&/salary|wage|stipend/i.test(t.note)&&[m.month,next].includes(t.date.slice(0,7))):[];
+  return +m.balance>0?INC().filter(t=>!t.salary&&!t.loan&&!t.pending&&/salary|wage|stipend/i.test(t.note)&&[m.month,next].includes(t.date.slice(0,7))):[];
 }
 function salaryCard(m){
   const amt=+m.amount,got=+m.received,due=+m.balance,day=d=>new Date(d+"T00:00").toLocaleDateString("en",{day:"numeric",month:"short"});
@@ -1917,15 +1911,14 @@ function salaryCard(m){
     <div class="sln"><span>Salary</span><b>${money(amt)}</b></div>
     ${m.payments.map(p=>`<div class="sln"><span class="sp">${day(p.date)} received${p.linked?`<small>${esc(p.note)}</small>`:""}</span><b>${money(p.amount)}</b><button class="ldel" onclick="delSalaryPay(${p.id},${p.linked})" aria-label="Remove payment">✕</button></div>`).join("")}
     ${m.deductions.map(c=>`<div class="sln"><span class="sp">Deduction<small>${esc(c.reason)}</small></span><b class="cut">−${money(c.amount)}</b><button class="ldel" onclick="delSalaryCut(${c.id})" aria-label="Remove deduction">✕</button></div>`).join("")}
-    ${salaryMatches(m).map(t=>`<div class="sln slink"><span class="sp">In your income: ${esc(t.note)} ${money(t.amount)}<small>${day(t.date)}</small></span><button class="lbtn" onclick="linkSalary(${m.id},${t.id})">Move here</button></div>`).join("")}
+    ${salaryMatches(m).map(t=>`<div class="sln slink"><span class="sp">In your income: ${esc(t.note)} ${money(t.amount)}<small>${day(t.date)}</small></span><button class="lbtn" onclick="linkSalary(${m.id},${t.id})">Use this</button></div>`).join("")}
     <div class="sln due"><span>${due<0?"Paid extra":"Balance to be paid"}</span><b class="${due>0?"r":"g"}">${money(Math.abs(due))}</b></div>
     ${due>0&&got>0?`<div class="sact"><button class="lbtn ghost" onclick="cutSalary(${m.id})">Got less? Settle ${money(due)} as a deduction</button></div>`:""}
     <div class="sact"><button class="lbtn" onclick="paySalary(${m.id})">+ Received</button><button class="lbtn ghost" onclick="editSalary('${m.month}')">Edit salary</button><button class="lbtn ghost" onclick="delSalary(${m.id})" aria-label="Delete ${monName(m.month)}">✕</button></div>
   </div>`;
 }
 function renderSalary(){
-  const has=SALARY.length>0,due=SALARY.reduce((a,m)=>a+ +m.balance,0),row=$("salRow");
-  row.style.display=due>0?"flex":"none";$("salRowT").textContent=money(due);
+  const has=SALARY.length>0,due=SALARY.reduce((a,m)=>a+ +m.balance,0);
   $("sMain").style.display=has?"block":"none";$("sSetH").textContent=has?"Add or change a month":"Set your monthly salary";
   if(!$("sSetMonth").value)$("sSetMonth").value=LAST_MONTH;
   if(!$("sPayDate").value)$("sPayDate").value=TODAY;
@@ -1979,13 +1972,13 @@ $("sPaySave").onclick=async()=>{
   try{setSalary(await api(`/api/salary/${id}/`,"POST",{amount:amt.toFixed(2),date:$("sPayDate").value||TODAY,client_key:payKey}));
     payKey=null;$("sPayAmt").value="";$("sPayDate").value=TODAY;toast("Salary added",money(amt))}catch(e){salaryErr()}
 };
-async function linkSalary(id,entry){vib();try{setSalary(await api(`/api/salary/${id}/`,"POST",{entry}));reloadTX();toast("Moved to the salary ledger","No longer counted in your income")}catch(e){salaryErr()}}
+async function linkSalary(id,entry){vib();try{setSalary(await api(`/api/salary/${id}/`,"POST",{entry}));reloadTX();toast("Added to the ledger","Your balance stays the same")}catch(e){salaryErr()}}
 async function delSalaryPay(id,linked){
-  if(!confirm(linked?"Move this out of the salary ledger? It goes back to your normal income and balance.":"Delete this payment from the salary ledger?"))return;
+  if(!confirm(linked?"Remove this from the salary ledger? The income itself stays in your history and balance.":"Delete this payment from the salary ledger?"))return;
   try{setSalary(await api(`/api/salary/payments/${id}/`,"DELETE"));reloadTX();toast("Removed","","info")}catch(e){toast("Could not remove","","err")}}
 async function delSalary(id){const m=SALARY.find(x=>x.id===id);
   if(!m)return;
-  if(!confirm(`Remove ${monName(m.month)} and its payments from the ledger? Any income you moved here goes back to your normal income.`))return;
+  if(!confirm(`Remove ${monName(m.month)} and its payments from the ledger? Income you typed in yourself stays in your history and balance.`))return;
   try{setSalary(await api(`/api/salary/${id}/`,"DELETE"));reloadTX();toast("Month removed",monName(m.month),"info")}catch(e){toast("Could not remove","","err")}}
 loadSalary();
 
@@ -2028,7 +2021,7 @@ const _softDelete=softDelete;softDelete=function(id){const t=TX.find(x=>x.id===i
   for(let i=0;i<40&&!TX.length&&navigator.onLine;i++)await new Promise(r=>setTimeout(r,100)); // wait for the normal load
   if(TX.length)cacheData();
   else{try{const c=JSON.parse(lsGet("cacheTX")||"[]"),w=JSON.parse(lsGet("cacheWallet")||"null");
-    if(c.length){TX=c.filter(t=>!t.salary);if(w)WALLET=w}}catch(e){}}
+    if(c.length){TX=c.filter(t=>!(t.salary&&t.category==="salary"));if(w)WALLET=w}}catch(e){}}
   const q=outbox();q.forEach(p=>{if(!TX.some(t=>t.id===p.id))TX.unshift(p)});
   if(q.length||!navigator.onLine){sortTX();refresh()}
   updateNet();syncOutbox();

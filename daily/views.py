@@ -251,6 +251,7 @@ def profile_page(request):
 # ---------- EXPENSE TRACKER ----------
 
 import csv
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from .models import Expense, WalletSettings
@@ -262,9 +263,13 @@ def expense_page(request):
     return render(request, "daily/expense.html")
 
 
+# payments added in the salary ledger; an income typed in and then linked keeps its own category
+LEDGER_ONLY = Q(salary__isnull=False, category="salary")
+
+
 def wallet_entries(user):
-    """Normal income and spending. Salary payments live only in the salary ledger."""
-    return Expense.objects.filter(user=user, salary=None)
+    """Normal income and spending, without payments that exist only in the salary ledger."""
+    return Expense.objects.filter(user=user).exclude(LEDGER_ONLY)
 
 
 def recent_cutoff():
@@ -336,7 +341,12 @@ class ExpenseDetailApi(APIView):
             return Response({"detail": LOAN_ENTRY_MSG}, status=400)
         s = ExpenseSerializer(obj, data=request.data, partial=True)
         s.is_valid(raise_exception=True)
-        s.save()
+        if obj.salary_id and s.validated_data.get("kind", obj.kind) != "income":
+            s.save(salary=None)             # a spend can't pay a salary
+        elif obj.salary_id:
+            s.save(category=obj.category)   # still a linked income
+        else:
+            s.save()
         return Response(s.data)
 
     def delete(self, request, pk):
@@ -824,9 +834,9 @@ class SalaryListApi(APIView):
 
 @method_decorator(login_required, name="dispatch")
 class SalaryDetailApi(APIView):
-    """POST adds a payment: {amount, date, client_key}, or {entry: id} to move an existing income here,
+    """POST adds a payment: {amount, date, client_key}, or {entry: id} to link an existing income,
     or {deduct: amount, reason} for salary that was cut.
-    DELETE removes the month and its payments; incomes moved here go back to normal income."""
+    DELETE removes the month and its payments; linked incomes are only unlinked."""
 
     def post(self, request, pk):
         month = get_object_or_404(SalaryMonth, pk=pk, user=request.user)
@@ -880,7 +890,7 @@ class SalaryDetailApi(APIView):
 
 @method_decorator(login_required, name="dispatch")
 class SalaryPaymentApi(APIView):
-    """DELETE: a payment added in the ledger is deleted; an income moved here goes back to normal income."""
+    """DELETE: a payment added in the ledger is deleted; a linked income is only unlinked."""
 
     def delete(self, request, pk):
         e = get_object_or_404(Expense, pk=pk, user=request.user, salary__isnull=False)
@@ -936,7 +946,7 @@ def admin_dashboard(request):
         entries_today=Count("id", filter=Q(created_at__date=today)),
         active_week=Count("user", distinct=True, filter=Q(date__gte=week_ago)),
         spent=Sum("amount", filter=Q(kind="expense", date__gte=month_start, date__lte=today)),
-        income=Sum("amount", filter=Q(kind="income", salary=None, date__gte=month_start, date__lte=today)),
+        income=Sum("amount", filter=Q(kind="income", date__gte=month_start, date__lte=today) & ~LEDGER_ONLY),
     )
 
     # 3) entries per day for the last 14 days
@@ -982,7 +992,7 @@ def admin_dashboard(request):
         u.lead_pct = round(u.month_entries * 100 / lead_peak)
 
     # 7) latest activity feed
-    feed = list(Expense.objects.filter(salary=None).select_related("user").order_by("-created_at")[:8])
+    feed = list(Expense.objects.exclude(LEDGER_ONLY).select_related("user").order_by("-created_at")[:8])
     inactive = sum(1 for u in users if not u.entries)
     active_pct = round(ex["active_week"] * 100 / len(users)) if users else 0
 

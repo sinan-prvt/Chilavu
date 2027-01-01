@@ -248,12 +248,12 @@ class SalaryLedgerTests(_TC):
             rows = self.client.delete(f"/api/salary/{jan.pk}/").json()
         self.assertEqual([r["month"] for r in rows], ["2026-12", "2026-11"])
 
-    def test_move_income_to_ledger_and_back(self):
+    def test_linked_income_still_counts_as_income(self):
         m = self.setup_month()
         e = _Expense.objects.create(user=self.u, kind="income", amount=30000, note="Salary", category="income")
         m = self.post(f"/api/salary/{m['id']}/", entry=e.pk).json()[0]
         self.assertEqual(float(m["balance"]), 0)
-        self.assertEqual(self.client.get("/api/expenses/").json(), [])
+        self.assertEqual([t["id"] for t in self.client.get("/api/expenses/").json()], [e.pk])
         self.assertEqual(self.post(f"/api/salary/{m['id']}/", entry=e.pk).status_code, 404)
         m = self.client.delete(f"/api/salary/payments/{e.pk}/").json()[0]
         self.assertEqual(float(m["balance"]), 30000)
@@ -267,6 +267,36 @@ class SalaryLedgerTests(_TC):
         self.assertEqual(self.client.delete(url).status_code, 404)
         self.client.delete(f"/api/salary/payments/{p}/")
         self.assertFalse(_Expense.objects.filter(pk=p).exists())
+
+    def test_editing_linked_income(self):
+        m = self.setup_month()
+        e = _Expense.objects.create(user=self.u, kind="income", amount=100, note="Salary", category="income")
+        self.post(f"/api/salary/{m['id']}/", entry=e.pk)
+
+        def put(**d):
+            self.client.put(f"/api/expenses/{e.pk}/", _json.dumps(d), content_type="application/json")
+            return (len(self.client.get("/api/expenses/").json()),
+                    float(self.client.get("/api/salary/").json()[0]["received"]))
+        self.assertEqual(put(amount="200", category="salary"), (1, 200))
+        self.assertEqual(put(kind="expense"), (1, 0))
+
+    def test_old_linked_income_in_totals_but_not_ledger_payment(self):
+        m = self.setup_month()
+        old = _date(2025, 1, 1)
+        e = _Expense.objects.create(user=self.u, kind="income", amount=700, note="Salary", category="income", date=old)
+        self.post(f"/api/salary/{m['id']}/", entry=e.pk)
+        self.post(f"/api/salary/{m['id']}/", amount="50", date="2025-01-01")
+        self.assertEqual(float(self.client.get("/api/wallet/").json()["opening_income"]), 700)
+
+    def test_admin_income_skips_ledger_payments(self):
+        m = self.setup_month()
+        e = _Expense.objects.create(user=self.u, kind="income", amount=700, note="Salary", category="income")
+        self.post(f"/api/salary/{m['id']}/", entry=e.pk)
+        self.post(f"/api/salary/{m['id']}/", amount="50")
+        _User.objects.filter(pk=self.u.pk).update(is_staff=True)
+        r = self.client.get("/dashboard/")
+        self.assertEqual(float(r.context["stats"]["income_month"]), 700)
+        self.assertEqual([t.pk for t in r.context["feed"]], [e.pk])
 
     def test_bad_input_and_other_users(self):
         m = self.setup_month()
