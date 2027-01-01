@@ -331,7 +331,13 @@ class ExpenseDetailApi(APIView):
             return Response({"detail": LOAN_ENTRY_MSG}, status=400)
         s = ExpenseSerializer(obj, data=request.data, partial=True)
         s.is_valid(raise_exception=True)
-        s.save()
+        if obj.salary_id:
+            if s.validated_data.get("kind", obj.kind) == "income":
+                s.save(category=obj.category)   # still a salary payment
+            else:
+                s.save(salary=None)             # a spend can't pay a salary
+        else:
+            s.save()
         return Response(s.data)
 
     def delete(self, request, pk):
@@ -535,7 +541,11 @@ def backup_download(request):
                      "goal_name": w.goal_name, "goal_amount": str(w.goal_amount),
                      "goal_since": w.goal_since.isoformat() if w.goal_since else None},
         "entries": [{"kind": e.kind, "amount": str(e.amount), "note": e.note, "date": e.date.isoformat(),
-                     "category": e.category} for e in Expense.objects.filter(user=u).order_by("date", "id")],
+                     "category": e.category, "salary": e.salary.month if e.salary else None}
+                    for e in Expense.objects.filter(user=u).select_related("salary").order_by("date", "id")],
+        "salary": [{"month": m.month, "amount": str(m.amount),
+                    "deductions": [{"amount": str(c.amount), "reason": c.reason} for c in m.deductions.all()]}
+                   for m in SalaryMonth.objects.filter(user=u).prefetch_related("deductions")],
         "loans": [{"kind": l.kind, "person": l.person, "amount": str(l.amount), "note": l.note, "date": l.date.isoformat(), "settled": l.settled} for l in Loan.objects.filter(user=u)],
         "recurring": [{"kind": r.kind, "amount": str(r.amount), "note": r.note, "day": r.day,
                        "active": r.active, "last_applied": r.last_applied}
@@ -555,6 +565,20 @@ class RestoreApi(APIView):
         if not isinstance(data, dict) or data.get("app") != "chilavu":
             return Response({"detail": "This is not a Chilavu backup file."}, status=400)
         u = request.user
+        for m in data.get("salary", [])[:1200]:   # before entries, which point at these
+            try:
+                month, amt = _salary_input(m)
+            except (ValueError, AttributeError):
+                continue
+            row, created = SalaryMonth.objects.get_or_create(user=u, month=month, defaults={"amount": amt})
+            cuts = m.get("deductions")
+            for c in cuts[:100] if created and isinstance(cuts, list) else []:
+                try:
+                    cut, reason = _salary_amount(c.get("amount")), str(c.get("reason") or "Deduction")[:100]
+                except (ValueError, AttributeError):
+                    continue
+                SalaryDeduction.objects.create(salary=row, amount=cut, reason=reason)
+        months = {m.month: m for m in SalaryMonth.objects.filter(user=u)}
         existing = set(Expense.objects.filter(user=u).values_list("kind", "amount", "note", "date"))
         added = skipped = 0
         new = []
@@ -572,7 +596,8 @@ class RestoreApi(APIView):
                 continue
             existing.add((kind, amt, note, d))
             new.append(Expense(user=u, kind=kind, amount=amt, note=note, date=d,
-                               category=str(e.get("category", "other"))[:30]))
+                               category=str(e.get("category", "other"))[:30],
+                               salary=months.get(str(e.get("salary"))) if kind == "income" else None))
             added += 1
         Expense.objects.bulk_create(new)
 
@@ -713,6 +738,153 @@ class LoanDetailApi(APIView):
         # its income/expense entries go with it (on_delete=CASCADE)
         get_object_or_404(Loan, pk=pk, user=request.user).delete()
         return Response(status=204)
+
+
+# ---------- SALARY LEDGER ----------
+
+from .models import SalaryMonth, SalaryDeduction
+
+
+def _salary_amount(value):
+    """A valid amount of 0 or more; raises ValueError."""
+    try:
+        amount = Decimal(str(value)).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        raise ValueError("Enter an amount.")
+    if not amount.is_finite() or not 0 <= amount < Decimal("1e10"):
+        raise ValueError("Enter an amount.")
+    return amount
+
+
+def _salary_input(data):
+    """Validated (month, amount) from a request or backup row; raises ValueError."""
+    month = str(data.get("month") or "")
+    if len(month) != 7 or not 2000 <= datetime.strptime(month, "%Y-%m").year <= 2100:
+        raise ValueError("Pick a month.")
+    return month, _salary_amount(data.get("amount"))
+
+
+def _fill_salary_months(user):
+    """Carry the latest salary forward so every month up to now has a row."""
+    last = SalaryMonth.objects.filter(user=user).first()   # newest first
+    if not last:
+        return
+    y, m = map(int, last.month.split("-"))
+    now, new = _month_key(date.today()), []
+    while True:
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        key = f"{y:04d}-{m:02d}"
+        if key > now:
+            break
+        new.append(SalaryMonth(user=user, month=key, amount=last.amount))
+    if new:
+        SalaryMonth.objects.bulk_create(new, ignore_conflicts=True)
+
+
+def salary_ledger(user):
+    _fill_salary_months(user)
+    out = []
+    for m in SalaryMonth.objects.filter(user=user).prefetch_related("payments", "deductions"):
+        paid, cuts = list(m.payments.all()), list(m.deductions.all())
+        received = sum((p.amount for p in paid), Decimal(0))
+        deducted = sum((c.amount for c in cuts), Decimal(0))
+        out.append({
+            "id": m.id, "month": m.month, "amount": str(m.amount),
+            "received": str(received), "deducted": str(deducted),
+            "balance": str(m.amount - received - deducted),
+            "deductions": [{"id": c.id, "amount": str(c.amount), "reason": c.reason} for c in cuts],
+            "payments": [{"id": p.id, "amount": str(p.amount), "date": p.date.isoformat(), "note": p.note,
+                          "linked": p.category != "salary"} for p in reversed(paid)],
+        })
+    return out
+
+
+@method_decorator(login_required, name="dispatch")
+class SalaryListApi(APIView):
+    """GET the ledger; POST {month, amount} sets that month's salary."""
+
+    def get(self, request):
+        return Response(salary_ledger(request.user))
+
+    def post(self, request):
+        try:
+            month, amount = _salary_input(request.data)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=400)
+        SalaryMonth.objects.update_or_create(user=request.user, month=month, defaults={"amount": amount})
+        return Response(salary_ledger(request.user))
+
+
+@method_decorator(login_required, name="dispatch")
+class SalaryDetailApi(APIView):
+    """POST adds a payment: {amount, date, client_key}, or {entry: id} to use an existing income,
+    or {deduct: amount, reason} for salary that was cut.
+    DELETE removes the month; its payments stay as ordinary income."""
+
+    def post(self, request, pk):
+        month = get_object_or_404(SalaryMonth, pk=pk, user=request.user)
+        if "deduct" in request.data:
+            try:
+                amount = _salary_amount(request.data["deduct"])
+            except ValueError as e:
+                return Response({"detail": str(e)}, status=400)
+            with transaction.atomic():
+                # locked, so two taps can't both settle the same balance
+                month = SalaryMonth.objects.select_for_update().get(pk=month.pk)
+                left = month.amount - sum(month.payments.values_list("amount", flat=True)) \
+                    - sum(month.deductions.values_list("amount", flat=True))
+                if not 0 < amount <= left:
+                    return Response({"detail": "The deduction can't be more than the balance."}, status=400)
+                reason = str(request.data.get("reason") or "").strip()[:100] or "Deduction"
+                SalaryDeduction.objects.create(salary=month, amount=amount, reason=reason)
+            return Response(salary_ledger(request.user))
+        if "entry" in request.data:
+            try:
+                entry_id = int(request.data["entry"])
+            except (TypeError, ValueError):
+                return Response({"detail": "Unknown entry."}, status=400)
+            e = get_object_or_404(Expense, pk=entry_id, user=request.user, kind="income",
+                                  loan=None, salary=None)
+            e.salary = month
+            e.save(update_fields=["salary"])
+            return Response(salary_ledger(request.user))
+        label = datetime.strptime(month.month, "%Y-%m").strftime("%b %Y")
+        s = ExpenseSerializer(data={"kind": "income", "category": "salary", "note": f"Salary {label}",
+                                    "amount": request.data.get("amount"),
+                                    "date": request.data.get("date") or date.today().isoformat()})
+        s.is_valid(raise_exception=True)
+        key = str(request.data.get("client_key") or "")[:64] or None
+        if key:   # a retry of the same payment never adds it twice
+            Expense.objects.get_or_create(user=request.user, client_key=key,
+                                          defaults={**s.validated_data, "salary": month})
+        else:
+            s.save(user=request.user, salary=month)
+        return Response(salary_ledger(request.user))
+
+    def delete(self, request, pk):
+        get_object_or_404(SalaryMonth, pk=pk, user=request.user).delete()
+        return Response(salary_ledger(request.user))
+
+
+@method_decorator(login_required, name="dispatch")
+class SalaryPaymentApi(APIView):
+    """DELETE: a payment added in the ledger is deleted; a linked income is only unlinked."""
+
+    def delete(self, request, pk):
+        e = get_object_or_404(Expense, pk=pk, user=request.user, salary__isnull=False)
+        if e.category == "salary":
+            e.delete()
+        else:
+            e.salary = None
+            e.save(update_fields=["salary"])
+        return Response(salary_ledger(request.user))
+
+
+@method_decorator(login_required, name="dispatch")
+class SalaryDeductionApi(APIView):
+    def delete(self, request, pk):
+        get_object_or_404(SalaryDeduction, pk=pk, salary__user=request.user).delete()
+        return Response(salary_ledger(request.user))
 
 
 # ---------- ADMIN DASHBOARD (staff only) ----------

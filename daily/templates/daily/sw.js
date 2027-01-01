@@ -1,5 +1,5 @@
 /* Chilavu service worker: offline shell + daily reminder */
-const CACHE = "chilavu-v11";
+const CACHE = "chilavu-v12";
 const LAUNCH = "/?source=pwa";   /* the manifest start_url */
 const SHELL = ["/", "/signin/", "/static/daily/icons/icon-192.png"];
 

@@ -50,6 +50,9 @@ class Expense(models.Model):
     # set when this entry was made by Lend & borrow (money given/taken or paid back)
     loan = models.ForeignKey("Loan", on_delete=models.CASCADE, null=True, blank=True,
                              related_name="entries", editable=False)
+    # set when this income is a payment in the salary ledger
+    salary = models.ForeignKey("SalaryMonth", on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name="payments", editable=False)
 
     class Meta:
         ordering = ["-date", "-created_at"]
@@ -117,6 +120,33 @@ class Loan(models.Model):
 
     def __str__(self):
         return f"{self.user.username} {self.kind} {self.amount} {self.person}"
+
+
+class SalaryMonth(models.Model):
+    """The salary due for one month; payments are income entries pointing here."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="salary_months")
+    month = models.CharField(max_length=7)  # "YYYY-MM"
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        ordering = ["-month"]
+        constraints = [models.UniqueConstraint(fields=["user", "month"], name="uniq_salary_month")]
+
+    def __str__(self):
+        return f"{self.user.username} salary {self.month} {self.amount}"
+
+
+class SalaryDeduction(models.Model):
+    """Part of a month's salary that will never be paid (leave, late, tax...). Not income or spending."""
+    salary = models.ForeignKey(SalaryMonth, on_delete=models.CASCADE, related_name="deductions")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.CharField(max_length=100)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.salary} -{self.amount} {self.reason}"
 
 
 class ProfilePhoto(models.Model):

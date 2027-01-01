@@ -150,3 +150,112 @@ class OverallBalanceTests(_TC):
     def test_saving_settings_keeps_totals_and_new_user_is_zero(self):
         r = self.client.post("/api/wallet/", _json.dumps({"monthly_budget": 10}), content_type="application/json").json()
         self.assertEqual((float(r["opening_income"]), float(r["opening_expense"])), (0, 0))
+
+
+from unittest import mock as _mock
+
+
+class SalaryLedgerTests(_TC):
+    def setUp(self):
+        self.u = _User.objects.create_user("worker", password="x-pass-123")
+        self.client.force_login(self.u)
+        self.now = _date.today().strftime("%Y-%m")
+
+    def post(self, url, **data):
+        return self.client.post(url, _json.dumps(data), content_type="application/json")
+
+    def setup_month(self, amount=30000):
+        return self.post("/api/salary/", month=self.now, amount=amount).json()[0]
+
+    def test_part_payments_reduce_balance_and_count_as_income(self):
+        m = self.setup_month()
+        self.assertEqual(float(m["balance"]), 30000)
+        self.post(f"/api/salary/{m['id']}/", amount="10000")
+        m = self.post(f"/api/salary/{m['id']}/", amount="5000").json()[0]
+        self.assertEqual((float(m["received"]), float(m["balance"]), len(m["payments"])), (15000, 15000, 2))
+        self.assertEqual(_Expense.objects.filter(user=self.u, kind="income").count(), 2)
+        self.assertEqual(self.client.get("/api/expenses/").json()[0]["salary"], m["id"])
+
+    def test_retry_does_not_add_payment_twice(self):
+        m = self.setup_month()
+        for _ in range(2):
+            r = self.post(f"/api/salary/{m['id']}/", amount="100", client_key="k1")
+        self.assertEqual(float(r.json()[0]["received"]), 100)
+
+    def test_months_fill_forward_over_year_end(self):
+        self.post("/api/salary/", month="2026-11", amount=20000)
+        _User.objects.create_user("other", password="x-pass-123")
+
+        class Jan(_date):
+            @classmethod
+            def today(cls):
+                return cls(2027, 2, 3)
+        self.u.salary_months.exclude(month="2026-11").delete()
+        with _mock.patch("daily.views.date", Jan):
+            rows = self.client.get("/api/salary/").json()
+        self.assertEqual([r["month"] for r in rows], ["2027-02", "2027-01", "2026-12", "2026-11"])
+        self.assertTrue(all(float(r["amount"]) == 20000 for r in rows))
+
+    def test_link_existing_income_then_unlink_keeps_it(self):
+        m = self.setup_month()
+        e = _Expense.objects.create(user=self.u, kind="income", amount=30000, note="Salary", category="income")
+        m = self.post(f"/api/salary/{m['id']}/", entry=e.pk).json()[0]
+        self.assertEqual(float(m["balance"]), 0)
+        self.assertEqual(self.post(f"/api/salary/{m['id']}/", entry=e.pk).status_code, 404)
+        m = self.client.delete(f"/api/salary/payments/{e.pk}/").json()[0]
+        self.assertEqual(float(m["balance"]), 30000)
+        self.assertTrue(_Expense.objects.filter(pk=e.pk).exists())
+
+    def test_deleting_ledger_payment_removes_income_even_after_edit(self):
+        m = self.setup_month()
+        p = self.post(f"/api/salary/{m['id']}/", amount="10").json()[0]["payments"][0]["id"]
+        self.client.put(f"/api/expenses/{p}/", _json.dumps({"kind": "income", "amount": "20", "category": "income"}),
+                        content_type="application/json")
+        self.assertEqual(float(self.client.get("/api/salary/").json()[0]["received"]), 20)
+        self.client.delete(f"/api/salary/payments/{p}/")
+        self.assertFalse(_Expense.objects.filter(pk=p).exists())
+
+    def test_turning_payment_into_spend_leaves_ledger(self):
+        m = self.setup_month()
+        p = self.post(f"/api/salary/{m['id']}/", amount="10").json()[0]["payments"][0]["id"]
+        self.client.put(f"/api/expenses/{p}/", _json.dumps({"kind": "expense"}), content_type="application/json")
+        self.assertEqual(float(self.client.get("/api/salary/").json()[0]["received"]), 0)
+
+    def test_bad_input_and_other_users(self):
+        m = self.setup_month()
+        for bad in ({"month": "2027-13", "amount": 1}, {"month": self.now, "amount": "x"},
+                    {"month": self.now, "amount": -1}, {"month": self.now, "amount": "NaN"}, {}):
+            self.assertEqual(self.post("/api/salary/", **bad).status_code, 400, bad)
+        self.assertEqual(self.post(f"/api/salary/{m['id']}/", amount="0").status_code, 400)
+        p = self.post(f"/api/salary/{m['id']}/", amount="5").json()[0]["payments"][0]["id"]
+        self.client.force_login(_User.objects.create_user("nosy", password="x-pass-123"))
+        self.assertEqual(self.client.get("/api/salary/").json(), [])
+        self.assertEqual(self.post(f"/api/salary/{m['id']}/", amount="5").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/salary/{m['id']}/").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/salary/payments/{p}/").status_code, 404)
+
+    def test_deduction_settles_month_without_touching_money(self):
+        m = self.setup_month(10000)
+        url = f"/api/salary/{m['id']}/"
+        self.post(url, amount="9788")
+        for bad in ("213", "0", "-5", "x", "NaN"):
+            self.assertEqual(self.post(url, deduct=bad).status_code, 400, bad)
+        m = self.post(url, deduct="212", reason="Leave").json()[0]
+        self.assertEqual((float(m["received"]), float(m["deducted"]), float(m["balance"])), (9788, 212, 0))
+        self.assertEqual(m["deductions"][0]["reason"], "Leave")
+        self.assertEqual(self.post(url, deduct="1").status_code, 400)
+        self.assertEqual(_Expense.objects.filter(user=self.u).count(), 1)
+        cut = f"/api/salary/deductions/{m['deductions'][0]['id']}/"
+        self.client.force_login(_User.objects.create_user("nosy2", password="x-pass-123"))
+        self.assertEqual(self.client.delete(cut).status_code, 404)
+        self.client.force_login(self.u)
+        self.assertEqual(float(self.client.delete(cut).json()[0]["balance"]), 212)
+
+    def test_backup_restores_ledger(self):
+        m = self.setup_month()
+        self.post(f"/api/salary/{m['id']}/", amount="12000")
+        self.post(f"/api/salary/{m['id']}/", deduct="500", reason="Late")
+        backup = self.client.get("/backup.json").json()
+        self.client.force_login(_User.objects.create_user("newphone", password="x-pass-123"))
+        self.post("/api/restore/", **backup)
+        self.assertEqual(float(self.client.get("/api/salary/").json()[0]["balance"]), 17500)

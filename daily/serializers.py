@@ -13,8 +13,8 @@ from .models import Expense, WalletSettings
 class ExpenseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Expense
-        fields = ["id", "kind", "amount", "category", "note", "date", "created_at", "loan"]
-        read_only_fields = ["id", "created_at", "loan"]
+        fields = ["id", "kind", "amount", "category", "note", "date", "created_at", "loan", "salary"]
+        read_only_fields = ["id", "created_at", "loan", "salary"]
 
     def validate_amount(self, value):
         if value <= 0:

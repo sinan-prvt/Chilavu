@@ -382,7 +382,7 @@ html,body{overscroll-behavior-y:contain}
 .budget .t span,.goalc span{font-size:12px}
 
 /* ===== quick actions (3) ===== */
-.qact{grid-template-columns:repeat(3,1fr)!important}
+.qact{grid-template-columns:repeat(4,1fr)!important}
 .qa{flex-direction:column;gap:6px!important;padding:12px 6px!important;font-size:13px!important}
 .qa.lend span{background:linear-gradient(145deg,var(--primary-2),var(--primary))}
 
@@ -410,6 +410,25 @@ html,body{overscroll-behavior-y:contain}
 .lbtn.ghost{background:var(--surface2);color:var(--muted)}
 .ldel{border:0;background:none;color:var(--soft);font-size:13px;padding:4px;flex:none}
 #lOpen .list,#lDone .list{display:grid;gap:10px}
+
+/* ===== salary ledger ===== */
+.qa.sal span{background:linear-gradient(145deg,#f9b94a,#e08a00)}
+.field.sel{appearance:auto}
+.schips{display:flex;flex-wrap:wrap;gap:6px}.schips .lbtn{padding:7px 11px}.schips .lbtn.on{background:var(--primary-soft);color:var(--primary)}
+.sln b.cut{color:var(--red)}
+#p-salary .lgrid{grid-template-columns:minmax(0,1fr) 130px}#p-salary .field{min-width:0;width:100%}
+.smon{padding:16px;margin-top:12px}
+.smon .sh{display:flex;align-items:center;justify-content:space-between;gap:8px}.smon .sh b{font-size:16px;font-weight:700}
+.schip{font-size:11px;font-weight:700;border-radius:99px;padding:4px 10px;background:var(--surface2);color:var(--muted)}
+.schip.g{background:var(--green-soft);color:var(--green)}.schip.r{background:var(--red-soft);color:var(--red)}
+.sbar{height:8px;border-radius:99px;background:var(--surface2);overflow:hidden;margin:12px 0}
+.sbar i{display:block;height:100%;border-radius:99px;background:var(--green)}
+.sln{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;color:var(--muted);padding:4px 0}
+.sln b{color:var(--text);font-weight:700}.sln.due{border-top:1px solid var(--line);margin-top:6px;padding-top:10px}
+.sln.due b{font-size:17px}.sln.due b.r{color:var(--red)}.sln.due b.g{color:var(--green)}
+.sln .sp{flex:1;min-width:0}.sln .sp small{display:block;font-size:11px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slink{background:var(--primary-soft);border-radius:12px;padding:8px 12px;margin-top:6px;font-size:13px}
+.sact{display:flex;gap:8px;margin-top:12px}.sact .lbtn{padding:9px 12px;font-size:13px}.sact .lbtn:first-child{flex:1}
 
 /* ===== insights ===== */
 .inslist{padding:6px 14px}
@@ -620,10 +639,10 @@ html.locked body{overflow:hidden}
   .card3d{padding:28px}.card3d .bal{font-size:44px}
 
   /* stats: chart and top spends side by side */
-  #p-stats,#p-loans{max-width:860px}
+  #p-stats,#p-loans,#p-salary{max-width:860px}
   .nav button.desk-only{display:flex!important}
   .ptitle .back{display:none}
-  .qa.lend{display:none}
+  .qa.lend,.qa.sal{display:none}
   .qact{grid-template-columns:1fr 1fr!important}
   .bars .cols{height:220px}
 
@@ -689,6 +708,7 @@ html.locked body{overflow:hidden}
       <button class="qa spend" onclick="openSheet(null,'expense')"><span>−</span>Spend</button>
       <button class="qa income" onclick="openSheet(null,'income')"><span>+</span>Income</button>
       <button class="qa lend" onclick="go('loans')"><span>⇄</span>Lend</button>
+      <button class="qa sal" onclick="go('salary')"><span>₹</span>Salary</button>
     </div>
 
     <div class="insight-chip" id="insChip" style="display:none"><span class="ia" id="insArrow"></span><span id="insText"></span></div>
@@ -706,6 +726,12 @@ html.locked body{overflow:hidden}
     <button class="card loanrow" id="loanRow" style="display:none" onclick="go('loans')">
       <span class="lr-ic">⇄</span>
       <span class="lr-t"><small>Lend &amp; borrow</small><b><span class="g" id="lrGet"></span><span class="sep" id="lrSep"> · </span><span class="r" id="lrOwe"></span></b></span>
+      <span class="lr-go">›</span>
+    </button>
+
+    <button class="card loanrow" id="salRow" style="display:none" onclick="go('salary')">
+      <span class="lr-ic" style="background:linear-gradient(145deg,#f9b94a,#e08a00)">₹</span>
+      <span class="lr-t"><small>Salary to come</small><b id="salRowT"></b></span>
       <span class="lr-go">›</span>
     </button>
 
@@ -754,6 +780,43 @@ html.locked body{overflow:hidden}
     <div class="card bars"><div class="cols" id="cols"></div><div class="xs" id="xs"></div></div>
     <h2>Top spends</h2>
     <div class="card donutbox" style="padding:16px"><div class="legend" id="legend" style="margin:0"></div></div>
+  </section>
+
+  <!-- SALARY LEDGER -->
+  <section class="page" id="p-salary">
+    <div class="ptitle"><button class="back" onclick="go('home')" aria-label="Back">‹</button>Salary ledger</div>
+    <div id="sMain" style="display:none">
+      <div class="ltot">
+        <div class="card mini"><small id="sDueL">Still to be paid</small><b id="sDue">—</b></div>
+        <div class="card mini"><small>Received so far</small><b class="g" id="sGot">—</b></div>
+      </div>
+      <h2>Add to a month</h2>
+      <div class="card lform">
+        <div class="kind2 lkind" id="sKind"><button data-k="pay" class="on">I received</button><button data-k="cut">Deduction</button><i class="kpill"></i></div>
+        <div class="lgrid">
+          <select class="field sel" id="sPayMonth" aria-label="Salary month"></select>
+          <input class="field" id="sPayAmt" type="number" inputmode="decimal" placeholder="Amount" aria-label="Amount received">
+        </div>
+        <input class="field" id="sPayDate" type="date" aria-label="Date received">
+        <div id="sCutBox" style="display:none;gap:10px">
+          <input class="field" id="sCutWhy" placeholder="Reason, e.g. Leave" maxlength="100" aria-label="Reason for deduction">
+          <div class="schips" id="sCutChips"></div>
+          <small style="color:var(--muted);font-size:12px">For salary that was cut and won't be paid. It is not counted as spending.</small>
+        </div>
+        <button class="btn" id="sPaySave" style="width:100%">Save</button>
+      </div>
+      <h2>Months</h2>
+      <div id="sMonths"></div>
+    </div>
+    <h2 id="sSetH">Set your monthly salary</h2>
+    <div class="card lform" id="sSetBox">
+      <div class="lgrid">
+        <input class="field" id="sSetMonth" type="month" placeholder="YYYY-MM" aria-label="Month">
+        <input class="field" id="sSetAmt" type="number" inputmode="decimal" placeholder="Salary" aria-label="Salary for the month">
+      </div>
+      <small style="color:var(--muted);font-size:12px">New months use your latest salary automatically. Pick an older month to add it.</small>
+      <button class="btn" id="sSetSave" style="width:100%">Save salary</button>
+    </div>
   </section>
 
   <!-- LEND & BORROW -->
@@ -891,6 +954,7 @@ html.locked body{overflow:hidden}
   <button class="fab" onclick="openSheet()" aria-label="Add"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
   <button data-p="history"><svg class="i" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>History</button>
   <button data-p="loans" class="desk-only"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>Lend &amp; borrow</button>
+  <button data-p="salary" class="desk-only"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/></svg>Salary</button>
   <button data-p="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profile</button>
 </nav>
 
@@ -1098,7 +1162,7 @@ function txRow(t){
   const d=t.date===TODAY?"Today":new Date(t.date+"T00:00").toLocaleDateString('en',{day:'numeric',month:'short'});
   const tm=t.created_at?new Date(t.created_at).toLocaleTimeString("en",{hour:"numeric",minute:"2-digit"}):"";
   const inc=t.kind==="income";
-  return `<button class="tx ${inc?"is-inc":""}" data-id="${t.id}" style="--c:${inc?"#16c25f":colorFor(t.note)}" onclick="if(!this.dataset.swiped)openSheet(${t.id})">${badge(t.note)}<div class="mid"><b>${esc(t.note)||"Untitled"}</b><small>${d}${t.date===TODAY&&tm?`<i class="dot"></i>${tm}`:""}</small></div><div class="amt ${inc?"in":""}"><b>${inc?"+":"−"}${money(t.amount)}</b><span class="${t.pending?"pend":""}">${t.pending?"Waiting to sync":t.loan?(t.category==="lent"?(inc?"Lend · back":"Lend"):(inc?"Borrow":"Borrow · repaid")):inc?"Income":"Spent"}</span></div></button>`;
+  return `<button class="tx ${inc?"is-inc":""}" data-id="${t.id}" style="--c:${inc?"#16c25f":colorFor(t.note)}" onclick="if(!this.dataset.swiped)openSheet(${t.id})">${badge(t.note)}<div class="mid"><b>${esc(t.note)||"Untitled"}</b><small>${d}${t.date===TODAY&&tm?`<i class="dot"></i>${tm}`:""}</small></div><div class="amt ${inc?"in":""}"><b>${inc?"+":"−"}${money(t.amount)}</b><span class="${t.pending?"pend":""}">${t.pending?"Waiting to sync":t.loan?(t.category==="lent"?(inc?"Lend · back":"Lend"):(inc?"Borrow":"Borrow · repaid")):inc?(t.salary?"Salary":"Income"):"Spent"}</span></div></button>`;
 }
 
 /* tilt */
@@ -1499,7 +1563,7 @@ const fmt0=n=>money(Math.round(n));
 
 /* ---------- savings goal + recovery banner (Home) ---------- */
 let HAS_RECOVERY=true;
-async function refreshWallet(){try{WALLET=await api("/api/wallet/");renderTotals();renderExtras()}catch(e){}}
+async function refreshWallet(){try{WALLET=await api("/api/wallet/");renderTotals();renderExtras();if(SALARY.length)loadSalary()}catch(e){}}
 function renderExtras(){
   const G=+WALLET.goal_amount||0,box=$("goalBox");
   if(G>0){
@@ -1828,6 +1892,99 @@ async function delLoan(id){const l=LOANS.find(x=>x.id===id);if(!l||!confirm(`Del
   try{await api(`/api/loans/${id}/`,"DELETE");LOANS=LOANS.filter(x=>x.id!==id);renderLoans();renderLoanRow();reloadTX();toast("Deleted",l.person,"info")}
   catch(e){toast("Could not delete","","err")}}
 loadLoans();
+
+/* ================= SALARY LEDGER ================= */
+var SALARY=[];   /* var: refreshWallet (an earlier script) reads it */
+const _goSal=go;go=function(p){_goSal(p);if(p==="salary"){renderSalary();loadSalary()}};
+const monName=m=>new Date(m+"-01T00:00").toLocaleDateString("en",{month:"long",year:"numeric"});
+function setSalary(rows){if(!rows)return;SALARY=rows;lsSet("cacheSalary",JSON.stringify(rows));renderSalary()}
+async function loadSalary(){try{setSalary(await apiRaw("/api/salary/"))}
+  catch(e){if(!SALARY.length)try{SALARY=JSON.parse(lsGet("cacheSalary")||"[]");renderSalary()}catch(_){}}}
+/* salary-like income typed in before, or added by a monthly repeat, that no month uses yet */
+function salaryMatches(m){
+  const [y,mo]=m.month.split("-").map(Number),next=iso(new Date(y,mo,15)).slice(0,7);
+  return +m.balance>0?INC().filter(t=>!t.salary&&!t.loan&&!t.pending&&/salary|wage|stipend/i.test(t.note)&&[m.month,next].includes(t.date.slice(0,7))):[];
+}
+function salaryCard(m){
+  const amt=+m.amount,got=+m.received,due=+m.balance,day=d=>new Date(d+"T00:00").toLocaleDateString("en",{day:"numeric",month:"short"});
+  const chip=due>0?["r",got>0?"Part paid":"Pending"]:due<0?["g","Paid extra"]:amt>0?["g",+m.deducted>0?"Settled":"Paid"]:["","No salary"];
+  return `<div class="card smon">
+    <div class="sh"><b>${monName(m.month)}</b><span class="schip ${chip[0]}">${chip[1]}</span></div>
+    <div class="sbar"><i style="width:${amt>0?Math.min(100,(got+ +m.deducted)/amt*100):got>0?100:0}%"></i></div>
+    <div class="sln"><span>Salary</span><b>${money(amt)}</b></div>
+    ${m.payments.map(p=>`<div class="sln"><span class="sp">${day(p.date)} received${p.linked?`<small>${esc(p.note)}</small>`:""}</span><b>${money(p.amount)}</b><button class="ldel" onclick="delSalaryPay(${p.id},${p.linked})" aria-label="Remove payment">✕</button></div>`).join("")}
+    ${m.deductions.map(c=>`<div class="sln"><span class="sp">Deduction<small>${esc(c.reason)}</small></span><b class="cut">−${money(c.amount)}</b><button class="ldel" onclick="delSalaryCut(${c.id})" aria-label="Remove deduction">✕</button></div>`).join("")}
+    ${salaryMatches(m).map(t=>`<div class="sln slink"><span class="sp">Already added: ${esc(t.note)} ${money(t.amount)}<small>${day(t.date)}</small></span><button class="lbtn" onclick="linkSalary(${m.id},${t.id})">Use this</button></div>`).join("")}
+    <div class="sln due"><span>${due<0?"Paid extra":"Balance to be paid"}</span><b class="${due>0?"r":"g"}">${money(Math.abs(due))}</b></div>
+    ${due>0&&got>0?`<div class="sact"><button class="lbtn ghost" onclick="cutSalary(${m.id})">Got less? Settle ${money(due)} as a deduction</button></div>`:""}
+    <div class="sact"><button class="lbtn" onclick="paySalary(${m.id})">+ Received</button><button class="lbtn ghost" onclick="editSalary('${m.month}')">Edit salary</button><button class="lbtn ghost" onclick="delSalary(${m.id})" aria-label="Delete ${monName(m.month)}">✕</button></div>
+  </div>`;
+}
+function renderSalary(){
+  const has=SALARY.length>0,due=SALARY.reduce((a,m)=>a+ +m.balance,0),row=$("salRow");
+  row.style.display=due>0?"flex":"none";$("salRowT").textContent=money(due);
+  $("sMain").style.display=has?"block":"none";$("sSetH").textContent=has?"Add or change a month":"Set your monthly salary";
+  if(!$("sSetMonth").value)$("sSetMonth").value=TODAY.slice(0,7);
+  if(!$("sPayDate").value)$("sPayDate").value=TODAY;
+  if(!has)return;
+  $("sDueL").textContent=due<0?"Paid extra":"Still to be paid";$("sDue").textContent=money(Math.abs(due));$("sDue").className=due>0?"r":"g";
+  $("sGot").textContent=money(SALARY.reduce((a,m)=>a+ +m.received,0));
+  const sel=$("sPayMonth"),cur=sel.value;
+  sel.innerHTML=SALARY.map(m=>`<option value="${m.id}">${monName(m.month)}</option>`).join("");
+  if(SALARY.some(m=>String(m.id)===cur))sel.value=cur;
+  $("sMonths").innerHTML=SALARY.map(salaryCard).join("");
+}
+let sMode="pay";
+function setSalMode(k){sMode=k;const cut=k==="cut";payKey=null;
+  [...$("sKind").querySelectorAll("button")].forEach(b=>b.classList.toggle("on",b.dataset.k===k));$("sKind").classList.toggle("inc",cut);
+  $("sPayDate").style.display=cut?"none":"";$("sCutBox").style.display=cut?"grid":"none"}
+$("sKind").onclick=e=>{const b=e.target.closest("button");if(b){vib();setSalMode(b.dataset.k)}};
+const syncWhy=()=>[...$("sCutChips").children].forEach(b=>b.classList.toggle("on",b.textContent===$("sCutWhy").value));
+$("sCutChips").innerHTML=["Leave","Late","PF / ESI","Tax","Advance","Other"].map(r=>`<button type="button" class="lbtn ghost">${r}</button>`).join("");
+$("sCutChips").onclick=e=>{const b=e.target.closest("button");if(b){vib();$("sCutWhy").value=b.textContent;syncWhy()}};
+$("sCutWhy").oninput=syncWhy;
+function cutSalary(id){paySalary(id,"cut")}
+async function delSalaryCut(id){if(!confirm("Remove this deduction? The amount goes back to the balance to be paid."))return;
+  try{setSalary(await api(`/api/salary/deductions/${id}/`,"DELETE"));toast("Deduction removed","","info")}catch(e){toast("Could not remove","","err")}}
+function paySalary(id,mode="pay"){const m=SALARY.find(x=>x.id===id);if(!m)return;vib();setSalMode(mode);$("sPayMonth").value=id;$("sPayAmt").value=+m.balance>0?+m.balance:"";
+  $("sPayAmt").scrollIntoView({block:"center",behavior:"smooth"});$("sPayAmt").focus({preventScroll:true});$("sPayAmt").select()}
+function editSalary(month){const m=SALARY.find(x=>x.month===month);vib();$("sSetMonth").value=month;$("sSetAmt").value=m?+m.amount:"";
+  $("sSetAmt").scrollIntoView({block:"center",behavior:"smooth"});$("sSetAmt").focus({preventScroll:true});$("sSetAmt").select()}
+const salaryErr=()=>toast("Could not save",navigator.onLine?"Please try again":"You're offline","err");
+$("sSetSave").onclick=async()=>{
+  const month=$("sSetMonth").value.trim(),raw=$("sSetAmt").value,amt=+raw;
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)){toast("Pick a month","e.g. "+TODAY.slice(0,7),"err");return}
+  if(month>TODAY.slice(0,7)){toast("That month hasn't started","It will be added by itself","err");return}
+  if(raw===""||!(amt>=0)){toast("Enter your salary","","err");$("sSetAmt").focus();return}
+  try{setSalary(await api("/api/salary/","POST",{month,amount:amt.toFixed(2)}));$("sSetAmt").value="";$("sSetMonth").value=TODAY.slice(0,7);
+    toast("Salary saved",`${monName(month)} · ${money(amt)}`)}catch(e){salaryErr()}
+};
+let payKey=null;   /* kept until the save succeeds, so a retry can't add it twice */
+$("sPayAmt").oninput=$("sPayMonth").onchange=$("sPayDate").onchange=()=>{payKey=null};
+$("sPaySave").onclick=async()=>{
+  const id=$("sPayMonth").value,amt=+$("sPayAmt").value;
+  if(!(amt>0)){toast("Enter an amount","","err");$("sPayAmt").focus();return}
+  if(sMode==="cut"){
+    const m=SALARY.find(x=>String(x.id)===id),why=$("sCutWhy").value.trim();
+    if(m&&amt>+m.balance){toast("More than the balance",`${money(Math.max(0,+m.balance))} is left for ${monName(m.month)}`,"err",null,3500);return}
+    if(!why){toast("Add a reason","e.g. Leave, Late, Tax","err");$("sCutWhy").focus();return}
+    try{setSalary(await api(`/api/salary/${id}/`,"POST",{deduct:amt.toFixed(2),reason:why}));
+      $("sPayAmt").value="";$("sCutWhy").value="";syncWhy();setSalMode("pay");toast("Deduction saved",`${why} · ${money(amt)}`)}catch(e){salaryErr()}
+    return;
+  }
+  payKey=payKey||"sal"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+  try{setSalary(await api(`/api/salary/${id}/`,"POST",{amount:amt.toFixed(2),date:$("sPayDate").value||TODAY,client_key:payKey}));
+    payKey=null;$("sPayAmt").value="";$("sPayDate").value=TODAY;reloadTX();toast("Salary added",`${money(amt)} · also in your balance`)}catch(e){salaryErr()}
+};
+async function linkSalary(id,entry){vib();try{setSalary(await api(`/api/salary/${id}/`,"POST",{entry}));reloadTX();toast("Added to the ledger","Your balance stays the same")}catch(e){salaryErr()}}
+async function delSalaryPay(id,linked){
+  if(!confirm(linked?"Remove this from the salary ledger? The income itself stays in your history.":"Delete this payment? It is removed from your income and balance too."))return;
+  try{setSalary(await api(`/api/salary/payments/${id}/`,"DELETE"));reloadTX();toast("Removed","","info")}catch(e){toast("Could not remove","","err")}}
+async function delSalary(id){const m=SALARY.find(x=>x.id===id);
+  if(!m)return;if(SALARY.length>1&&m.month===TODAY.slice(0,7)){toast("This month is added automatically","Set its salary to 0 if you have none","info",null,3500);return}
+  if(!confirm(`Remove ${monName(m.month)} from the ledger? Payments you received stay in your income.`))return;
+  try{setSalary(await api(`/api/salary/${id}/`,"DELETE"));reloadTX();toast("Month removed",monName(m.month),"info")}catch(e){toast("Could not remove","","err")}}
+loadSalary();
 
 /* ================= OFFLINE: save now, sync later ================= */
 const outbox=()=>{try{return JSON.parse(lsGet("outbox")||"[]")}catch(e){return[]}};
