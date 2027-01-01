@@ -815,7 +815,7 @@ html.locked body{overflow:hidden}
         <input class="field" id="sSetMonth" type="month" placeholder="YYYY-MM" aria-label="Month">
         <input class="field" id="sSetAmt" type="number" inputmode="decimal" placeholder="Salary" aria-label="Salary for the month">
       </div>
-      <small style="color:var(--muted);font-size:12px">New months use your latest salary automatically. Pick an older month to add it.</small>
+      <small style="color:var(--muted);font-size:12px">Each month is added by itself after it ends, using your latest salary. Pick any month to add or change it.</small>
       <button class="btn" id="sSetSave" style="width:100%">Save salary</button>
     </div>
   </section>
@@ -1897,6 +1897,8 @@ loadLoans();
 /* ================= SALARY LEDGER ================= */
 var SALARY=[];   /* var: refreshWallet (an earlier script) reads it */
 const _goSal=go;go=function(p){_goSal(p);if(p==="salary"){renderSalary();loadSalary()}};
+/* salary is paid the month after, so the month usually being paid now is the previous one */
+const LAST_MONTH=iso(new Date(+TODAY.slice(0,4),+TODAY.slice(5,7)-2,15)).slice(0,7);
 const monName=m=>new Date(m+"-01T00:00").toLocaleDateString("en",{month:"long",year:"numeric"});
 function setSalary(rows){if(!rows)return;SALARY=rows;lsSet("cacheSalary",JSON.stringify(rows));renderSalary()}
 async function loadSalary(){try{setSalary(await apiRaw("/api/salary/"))}
@@ -1925,7 +1927,7 @@ function renderSalary(){
   const has=SALARY.length>0,due=SALARY.reduce((a,m)=>a+ +m.balance,0),row=$("salRow");
   row.style.display=due>0?"flex":"none";$("salRowT").textContent=money(due);
   $("sMain").style.display=has?"block":"none";$("sSetH").textContent=has?"Add or change a month":"Set your monthly salary";
-  if(!$("sSetMonth").value)$("sSetMonth").value=TODAY.slice(0,7);
+  if(!$("sSetMonth").value)$("sSetMonth").value=LAST_MONTH;
   if(!$("sPayDate").value)$("sPayDate").value=TODAY;
   if(!has)return;
   $("sDueL").textContent=due<0?"Paid extra":"Still to be paid";$("sDue").textContent=money(Math.abs(due));$("sDue").className=due>0?"r":"g";
@@ -1954,10 +1956,10 @@ function editSalary(month){const m=SALARY.find(x=>x.month===month);vib();$("sSet
 const salaryErr=()=>toast("Could not save",navigator.onLine?"Please try again":"You're offline","err");
 $("sSetSave").onclick=async()=>{
   const month=$("sSetMonth").value.trim(),raw=$("sSetAmt").value,amt=+raw;
-  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)){toast("Pick a month","e.g. "+TODAY.slice(0,7),"err");return}
-  if(month>TODAY.slice(0,7)){toast("That month hasn't started","It will be added by itself","err");return}
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)){toast("Pick a month","e.g. "+LAST_MONTH,"err");return}
+  if(month>TODAY.slice(0,7)){toast("That month hasn't started","It is added by itself after it ends","err");return}
   if(raw===""||!(amt>=0)){toast("Enter your salary","","err");$("sSetAmt").focus();return}
-  try{setSalary(await api("/api/salary/","POST",{month,amount:amt.toFixed(2)}));$("sSetAmt").value="";$("sSetMonth").value=TODAY.slice(0,7);
+  try{setSalary(await api("/api/salary/","POST",{month,amount:amt.toFixed(2)}));$("sSetAmt").value="";$("sSetMonth").value=LAST_MONTH;
     toast("Salary saved",`${monName(month)} · ${money(amt)}`)}catch(e){salaryErr()}
 };
 let payKey=null;   /* kept until the save succeeds, so a retry can't add it twice */
@@ -1982,7 +1984,7 @@ async function delSalaryPay(id,linked){
   if(!confirm(linked?"Move this out of the salary ledger? It goes back to your normal income and balance.":"Delete this payment from the salary ledger?"))return;
   try{setSalary(await api(`/api/salary/payments/${id}/`,"DELETE"));reloadTX();toast("Removed","","info")}catch(e){toast("Could not remove","","err")}}
 async function delSalary(id){const m=SALARY.find(x=>x.id===id);
-  if(!m)return;if(SALARY.length>1&&m.month===TODAY.slice(0,7)){toast("This month is added automatically","Set its salary to 0 if you have none","info",null,3500);return}
+  if(!m)return;
   if(!confirm(`Remove ${monName(m.month)} and its payments from the ledger? Any income you moved here goes back to your normal income.`))return;
   try{setSalary(await api(`/api/salary/${id}/`,"DELETE"));reloadTX();toast("Month removed",monName(m.month),"info")}catch(e){toast("Could not remove","","err")}}
 loadSalary();

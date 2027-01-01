@@ -764,20 +764,28 @@ def _salary_input(data):
 
 
 def _fill_salary_months(user):
-    """Carry the latest salary forward so every month up to now has a row."""
+    """Carry the latest salary forward to every finished month.
+
+    Salary is paid the month after, so the running month is not added until it ends."""
     last = SalaryMonth.objects.filter(user=user).first()   # newest first
     if not last:
         return
-    y, m = map(int, last.month.split("-"))
-    now, new = _month_key(date.today()), []
+    end, new = _month_key(date.today().replace(day=1) - timedelta(days=1)), []
+    if last.month > end:
+        return
+    wallet, _ = WalletSettings.objects.get_or_create(user=user)
+    if wallet.salary_filled >= end:
+        return   # already done; a month deleted since then stays deleted
+    y, m = map(int, max(last.month, wallet.salary_filled).split("-"))
     while True:
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
         key = f"{y:04d}-{m:02d}"
-        if key > now:
+        if key > end:
             break
         new.append(SalaryMonth(user=user, month=key, amount=last.amount))
     if new:
         SalaryMonth.objects.bulk_create(new, ignore_conflicts=True)
+    WalletSettings.objects.filter(pk=wallet.pk).update(salary_filled=end)
 
 
 def salary_ledger(user):
@@ -865,6 +873,8 @@ class SalaryDetailApi(APIView):
         with transaction.atomic():
             month.payments.filter(category="salary").delete()   # else they would turn into income
             month.delete()
+            if not SalaryMonth.objects.filter(user=request.user).exists():   # starting over
+                WalletSettings.objects.filter(user=request.user).update(salary_filled="")
         return Response(salary_ledger(request.user))
 
 

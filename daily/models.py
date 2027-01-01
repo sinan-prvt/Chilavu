@@ -78,6 +78,9 @@ class WalletSettings(models.Model):
     # hashed recovery code for "forgot password" (no email needed)
     recovery_hash = models.CharField(max_length=128, blank=True)
 
+    # last "YYYY-MM" the salary ledger added by itself, so a deleted month stays deleted
+    salary_filled = models.CharField(max_length=7, blank=True, default="", editable=False)
+
     def __str__(self):
         return f"{self.user.username} wallet"
 

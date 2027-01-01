@@ -200,18 +200,53 @@ class SalaryLedgerTests(_TC):
         self.assertEqual(float(r.json()[0]["received"]), 100)
 
     def test_months_fill_forward_over_year_end(self):
-        self.post("/api/salary/", month="2026-11", amount=20000)
         _User.objects.create_user("other", password="x-pass-123")
 
         class Jan(_date):
             @classmethod
             def today(cls):
                 return cls(2027, 2, 3)
-        self.u.salary_months.exclude(month="2026-11").delete()
         with _mock.patch("daily.views.date", Jan):
+            self.post("/api/salary/", month="2026-11", amount=20000)
             rows = self.client.get("/api/salary/").json()
-        self.assertEqual([r["month"] for r in rows], ["2027-02", "2027-01", "2026-12", "2026-11"])
+        self.assertEqual([r["month"] for r in rows], ["2027-01", "2026-12", "2026-11"])
         self.assertTrue(all(float(r["amount"]) == 20000 for r in rows))
+
+    def test_deleted_months_stay_deleted_and_next_one_still_comes(self):
+        def on(y, mo):
+            class Day(_date):
+                @classmethod
+                def today(cls):
+                    return cls(y, mo, 1)
+            return _mock.patch("daily.views.date", Day)
+
+        def months(rows):
+            return [r["month"] for r in rows.json()]
+        with on(2027, 1):
+            self.post("/api/salary/", month="2026-11", amount=15000)
+            r = self.post("/api/salary/", month="2027-01", amount=15000)
+            self.client.delete(f"/api/salary/{r.json()[1]['id']}/")
+            r = self.client.get("/api/salary/")
+            self.assertEqual(months(r), ["2027-01", "2026-11"])
+            # running month can go too
+            self.assertEqual(months(self.client.delete(f"/api/salary/{r.json()[0]['id']}/")), ["2026-11"])
+            self.assertEqual(months(self.client.get("/api/salary/")), ["2026-11"])
+        with on(2027, 2):
+            self.assertEqual(months(self.client.get("/api/salary/")), ["2027-01", "2026-11"])
+
+    def test_running_month_from_old_version_gives_way_to_last_month(self):
+        u = self.u
+        u.salary_months.create(month="2026-11", amount=15000)
+        jan = u.salary_months.create(month="2027-01", amount=15000)
+
+        class Jan(_date):
+            @classmethod
+            def today(cls):
+                return cls(2027, 1, 1)
+        with _mock.patch("daily.views.date", Jan):
+            self.client.get("/api/salary/")
+            rows = self.client.delete(f"/api/salary/{jan.pk}/").json()
+        self.assertEqual([r["month"] for r in rows], ["2026-12", "2026-11"])
 
     def test_move_income_to_ledger_and_back(self):
         m = self.setup_month()
