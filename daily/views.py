@@ -262,6 +262,11 @@ def expense_page(request):
     return render(request, "daily/expense.html")
 
 
+def wallet_entries(user):
+    """Normal income and spending. Salary payments live only in the salary ledger."""
+    return Expense.objects.filter(user=user, salary=None)
+
+
 def recent_cutoff():
     """Oldest date the app loads by default; older entries reach it only as totals."""
     return date.today() - timedelta(days=120)
@@ -273,7 +278,7 @@ class ExpenseListApi(APIView):
 
     def get(self, request):
         apply_recurring(request.user)   # add any salary/rent etc. that became due
-        qs = Expense.objects.filter(user=request.user)
+        qs = wallet_entries(request.user)
         month = request.GET.get("month")
         if month:
             try:
@@ -326,22 +331,16 @@ class ExpenseListApi(APIView):
 @method_decorator(login_required, name="dispatch")
 class ExpenseDetailApi(APIView):
     def put(self, request, pk):
-        obj = get_object_or_404(Expense, pk=pk, user=request.user)
+        obj = get_object_or_404(wallet_entries(request.user), pk=pk)
         if obj.loan_id:
             return Response({"detail": LOAN_ENTRY_MSG}, status=400)
         s = ExpenseSerializer(obj, data=request.data, partial=True)
         s.is_valid(raise_exception=True)
-        if obj.salary_id:
-            if s.validated_data.get("kind", obj.kind) == "income":
-                s.save(category=obj.category)   # still a salary payment
-            else:
-                s.save(salary=None)             # a spend can't pay a salary
-        else:
-            s.save()
+        s.save()
         return Response(s.data)
 
     def delete(self, request, pk):
-        obj = get_object_or_404(Expense, pk=pk, user=request.user)
+        obj = get_object_or_404(wallet_entries(request.user), pk=pk)
         if obj.loan_id:
             return Response({"detail": LOAN_ENTRY_MSG}, status=400)
         obj.delete()
@@ -351,7 +350,7 @@ class ExpenseDetailApi(APIView):
 def wallet_payload(user, wallet):
     """Settings plus goal progress and the totals of entries too old to be in the default list."""
     cutoff = recent_cutoff()
-    old = Expense.objects.filter(user=user, date__lt=cutoff).aggregate(
+    old = wallet_entries(user).filter(date__lt=cutoff).aggregate(
         income=Sum("amount", filter=Q(kind="income")), expense=Sum("amount", filter=Q(kind="expense")))
     return {
         **WalletSettingsSerializer(wallet).data,
@@ -391,7 +390,7 @@ def export_expenses_csv(request):
     resp["Content-Disposition"] = 'attachment; filename="expenses.csv"'
     w = csv.writer(resp)
     w.writerow(["date", "type", "name", "amount"])
-    for e in Expense.objects.filter(user=request.user).order_by("date"):
+    for e in wallet_entries(request.user).order_by("date"):
         w.writerow([e.date, e.kind, _csv_safe(e.note), e.amount])
     return resp
 
@@ -523,7 +522,7 @@ def goal_progress(user, wallet):
     """Money saved since the goal was set: income minus spending."""
     if not wallet.goal_since or not wallet.goal_amount:
         return 0
-    qs = Expense.objects.filter(user=user, date__gte=wallet.goal_since)
+    qs = wallet_entries(user).filter(date__gte=wallet.goal_since)
     inc = qs.filter(kind="income").aggregate(s=Sum("amount"))["s"] or 0
     exp = qs.filter(kind="expense").aggregate(s=Sum("amount"))["s"] or 0
     return max(Decimal(0), inc - exp)
@@ -817,9 +816,9 @@ class SalaryListApi(APIView):
 
 @method_decorator(login_required, name="dispatch")
 class SalaryDetailApi(APIView):
-    """POST adds a payment: {amount, date, client_key}, or {entry: id} to use an existing income,
+    """POST adds a payment: {amount, date, client_key}, or {entry: id} to move an existing income here,
     or {deduct: amount, reason} for salary that was cut.
-    DELETE removes the month; its payments stay as ordinary income."""
+    DELETE removes the month and its payments; incomes moved here go back to normal income."""
 
     def post(self, request, pk):
         month = get_object_or_404(SalaryMonth, pk=pk, user=request.user)
@@ -862,13 +861,16 @@ class SalaryDetailApi(APIView):
         return Response(salary_ledger(request.user))
 
     def delete(self, request, pk):
-        get_object_or_404(SalaryMonth, pk=pk, user=request.user).delete()
+        month = get_object_or_404(SalaryMonth, pk=pk, user=request.user)
+        with transaction.atomic():
+            month.payments.filter(category="salary").delete()   # else they would turn into income
+            month.delete()
         return Response(salary_ledger(request.user))
 
 
 @method_decorator(login_required, name="dispatch")
 class SalaryPaymentApi(APIView):
-    """DELETE: a payment added in the ledger is deleted; a linked income is only unlinked."""
+    """DELETE: a payment added in the ledger is deleted; an income moved here goes back to normal income."""
 
     def delete(self, request, pk):
         e = get_object_or_404(Expense, pk=pk, user=request.user, salary__isnull=False)
@@ -924,7 +926,7 @@ def admin_dashboard(request):
         entries_today=Count("id", filter=Q(created_at__date=today)),
         active_week=Count("user", distinct=True, filter=Q(date__gte=week_ago)),
         spent=Sum("amount", filter=Q(kind="expense", date__gte=month_start, date__lte=today)),
-        income=Sum("amount", filter=Q(kind="income", date__gte=month_start, date__lte=today)),
+        income=Sum("amount", filter=Q(kind="income", salary=None, date__gte=month_start, date__lte=today)),
     )
 
     # 3) entries per day for the last 14 days
@@ -970,7 +972,7 @@ def admin_dashboard(request):
         u.lead_pct = round(u.month_entries * 100 / lead_peak)
 
     # 7) latest activity feed
-    feed = list(Expense.objects.select_related("user").order_by("-created_at")[:8])
+    feed = list(Expense.objects.filter(salary=None).select_related("user").order_by("-created_at")[:8])
     inactive = sum(1 for u in users if not u.entries)
     active_pct = round(ex["active_week"] * 100 / len(users)) if users else 0
 

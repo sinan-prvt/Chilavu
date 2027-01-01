@@ -167,14 +167,31 @@ class SalaryLedgerTests(_TC):
     def setup_month(self, amount=30000):
         return self.post("/api/salary/", month=self.now, amount=amount).json()[0]
 
-    def test_part_payments_reduce_balance_and_count_as_income(self):
+    def test_part_payments_reduce_balance_and_stay_out_of_income(self):
         m = self.setup_month()
         self.assertEqual(float(m["balance"]), 30000)
         self.post(f"/api/salary/{m['id']}/", amount="10000")
         m = self.post(f"/api/salary/{m['id']}/", amount="5000").json()[0]
         self.assertEqual((float(m["received"]), float(m["balance"]), len(m["payments"])), (15000, 15000, 2))
-        self.assertEqual(_Expense.objects.filter(user=self.u, kind="income").count(), 2)
-        self.assertEqual(self.client.get("/api/expenses/").json()[0]["salary"], m["id"])
+        self.assertEqual(self.client.get("/api/expenses/").json(), [])
+        self.assertEqual(self.client.get(f"/api/expenses/?month={self.now}").json(), [])
+        self.assertNotIn("Salary", self.client.get("/export.csv").content.decode())
+
+    def test_old_salary_and_goal_ignore_salary_payments(self):
+        self.post("/api/wallet/", goal_name="Bike", goal_amount="50000")
+        m = self.setup_month()
+        self.post(f"/api/salary/{m['id']}/", amount="10000")
+        self.post(f"/api/salary/{m['id']}/", amount="5000", date="2025-01-01")
+        w = self.client.get("/api/wallet/").json()
+        self.assertEqual((float(w["opening_income"]), float(w["goal_saved"])), (0, 0))
+
+    def test_deleting_month_never_turns_payments_into_income(self):
+        m = self.setup_month()
+        e = _Expense.objects.create(user=self.u, kind="income", amount=70, note="Salary", category="income")
+        self.post(f"/api/salary/{m['id']}/", amount="100")
+        self.post(f"/api/salary/{m['id']}/", entry=e.pk)
+        self.client.delete(f"/api/salary/{m['id']}/")
+        self.assertEqual([t["id"] for t in self.client.get("/api/expenses/").json()], [e.pk])
 
     def test_retry_does_not_add_payment_twice(self):
         m = self.setup_month()
@@ -196,30 +213,25 @@ class SalaryLedgerTests(_TC):
         self.assertEqual([r["month"] for r in rows], ["2027-02", "2027-01", "2026-12", "2026-11"])
         self.assertTrue(all(float(r["amount"]) == 20000 for r in rows))
 
-    def test_link_existing_income_then_unlink_keeps_it(self):
+    def test_move_income_to_ledger_and_back(self):
         m = self.setup_month()
         e = _Expense.objects.create(user=self.u, kind="income", amount=30000, note="Salary", category="income")
         m = self.post(f"/api/salary/{m['id']}/", entry=e.pk).json()[0]
         self.assertEqual(float(m["balance"]), 0)
+        self.assertEqual(self.client.get("/api/expenses/").json(), [])
         self.assertEqual(self.post(f"/api/salary/{m['id']}/", entry=e.pk).status_code, 404)
         m = self.client.delete(f"/api/salary/payments/{e.pk}/").json()[0]
         self.assertEqual(float(m["balance"]), 30000)
-        self.assertTrue(_Expense.objects.filter(pk=e.pk).exists())
+        self.assertEqual([t["id"] for t in self.client.get("/api/expenses/").json()], [e.pk])
 
-    def test_deleting_ledger_payment_removes_income_even_after_edit(self):
+    def test_ledger_payment_is_only_changed_in_the_ledger(self):
         m = self.setup_month()
         p = self.post(f"/api/salary/{m['id']}/", amount="10").json()[0]["payments"][0]["id"]
-        self.client.put(f"/api/expenses/{p}/", _json.dumps({"kind": "income", "amount": "20", "category": "income"}),
-                        content_type="application/json")
-        self.assertEqual(float(self.client.get("/api/salary/").json()[0]["received"]), 20)
+        url = f"/api/expenses/{p}/"
+        self.assertEqual(self.client.put(url, '{"amount": "20"}', content_type="application/json").status_code, 404)
+        self.assertEqual(self.client.delete(url).status_code, 404)
         self.client.delete(f"/api/salary/payments/{p}/")
         self.assertFalse(_Expense.objects.filter(pk=p).exists())
-
-    def test_turning_payment_into_spend_leaves_ledger(self):
-        m = self.setup_month()
-        p = self.post(f"/api/salary/{m['id']}/", amount="10").json()[0]["payments"][0]["id"]
-        self.client.put(f"/api/expenses/{p}/", _json.dumps({"kind": "expense"}), content_type="application/json")
-        self.assertEqual(float(self.client.get("/api/salary/").json()[0]["received"]), 0)
 
     def test_bad_input_and_other_users(self):
         m = self.setup_month()

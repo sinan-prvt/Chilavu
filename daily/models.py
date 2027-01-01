@@ -50,7 +50,8 @@ class Expense(models.Model):
     # set when this entry was made by Lend & borrow (money given/taken or paid back)
     loan = models.ForeignKey("Loan", on_delete=models.CASCADE, null=True, blank=True,
                              related_name="entries", editable=False)
-    # set when this income is a payment in the salary ledger
+    # set when this is a payment in the salary ledger: such rows are kept out of
+    # normal income, balance and history (see wallet_entries in views)
     salary = models.ForeignKey("SalaryMonth", on_delete=models.SET_NULL, null=True, blank=True,
                                related_name="payments", editable=False)
 
@@ -123,7 +124,7 @@ class Loan(models.Model):
 
 
 class SalaryMonth(models.Model):
-    """The salary due for one month; payments are income entries pointing here."""
+    """The salary due for one month; payments are Expense rows pointing here, not counted as income."""
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="salary_months")
     month = models.CharField(max_length=7)  # "YYYY-MM"
     amount = models.DecimalField(max_digits=12, decimal_places=2)
