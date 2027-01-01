@@ -118,3 +118,35 @@ class LoanEntryTests(_TC):
         self.assertEqual(self.client.delete(f"/api/expenses/{e.pk}/").status_code, 400)
         r = self.client.put(f"/api/expenses/{e.pk}/", _json.dumps({"amount": "1"}), content_type="application/json")
         self.assertEqual(r.status_code, 400)
+
+
+from datetime import date as _date, timedelta as _td
+
+
+class OverallBalanceTests(_TC):
+    """The phone only loads recent entries; the wallet supplies totals for everything older."""
+
+    def setUp(self):
+        self.u = _User.objects.create_user("saver", password="x-pass-123")
+        self.client.force_login(self.u)
+
+    def add(self, kind, amount, days_ago, user=None):
+        _Expense.objects.create(user=user or self.u, kind=kind, amount=amount, note="x",
+                                date=_date.today() - _td(days=days_ago))
+
+    def test_opening_plus_listed_entries_is_every_entry_once(self):
+        for days_ago in (0, 119, 120, 121, 400):
+            self.add("income", 100, days_ago)
+            self.add("expense", 30, days_ago)
+        self.add("income", 999, 400, user=_User.objects.create_user("other", password="x-pass-123"))
+        w = self.client.get("/api/wallet/").json()
+        self.assertEqual((float(w["opening_income"]), float(w["opening_expense"])), (200, 60))
+        listed = self.client.get("/api/expenses/").json()
+        self.assertTrue(all(e["date"] >= w["opening_before"] for e in listed))
+        for kind, total in (("income", 500), ("expense", 150)):
+            shown = sum(float(e["amount"]) for e in listed if e["kind"] == kind)
+            self.assertEqual(float(w[f"opening_{kind}"]) + shown, total)
+
+    def test_saving_settings_keeps_totals_and_new_user_is_zero(self):
+        r = self.client.post("/api/wallet/", _json.dumps({"monthly_budget": 10}), content_type="application/json").json()
+        self.assertEqual((float(r["opening_income"]), float(r["opening_expense"])), (0, 0))

@@ -262,9 +262,14 @@ def expense_page(request):
     return render(request, "daily/expense.html")
 
 
+def recent_cutoff():
+    """Oldest date the app loads by default; older entries reach it only as totals."""
+    return date.today() - timedelta(days=120)
+
+
 @method_decorator(login_required, name="dispatch")
 class ExpenseListApi(APIView):
-    """GET ?month=YYYY-MM (default: all of current & last 2 months) ; POST create."""
+    """GET ?month=YYYY-MM (default: everything since recent_cutoff()) ; POST create."""
 
     def get(self, request):
         apply_recurring(request.user)   # add any salary/rent etc. that became due
@@ -279,7 +284,7 @@ class ExpenseListApi(APIView):
                 return Response({"detail": "month must look like YYYY-MM"}, status=400)
             qs = qs.filter(date__year=y, date__month=m)
         else:
-            qs = qs.filter(date__gte=date.today() - timedelta(days=120))
+            qs = qs.filter(date__gte=recent_cutoff())
         return Response(ExpenseSerializer(qs, many=True).data)
 
     def post(self, request):
@@ -337,11 +342,25 @@ class ExpenseDetailApi(APIView):
         return Response(status=204)
 
 
+def wallet_payload(user, wallet):
+    """Settings plus goal progress and the totals of entries too old to be in the default list."""
+    cutoff = recent_cutoff()
+    old = Expense.objects.filter(user=user, date__lt=cutoff).aggregate(
+        income=Sum("amount", filter=Q(kind="income")), expense=Sum("amount", filter=Q(kind="expense")))
+    return {
+        **WalletSettingsSerializer(wallet).data,
+        "goal_saved": str(goal_progress(user, wallet)),
+        "opening_before": cutoff.isoformat(),
+        "opening_income": str(old["income"] or 0),
+        "opening_expense": str(old["expense"] or 0),
+    }
+
+
 @method_decorator(login_required, name="dispatch")
 class WalletSettingsApi(APIView):
     def get(self, request):
         w, _ = WalletSettings.objects.get_or_create(user=request.user)
-        return Response({**WalletSettingsSerializer(w).data, "goal_saved": str(goal_progress(request.user, w))})
+        return Response(wallet_payload(request.user, w))
 
     def post(self, request):
         w, _ = WalletSettings.objects.get_or_create(user=request.user)
@@ -357,7 +376,7 @@ class WalletSettingsApi(APIView):
         s = WalletSettingsSerializer(w, data=data, partial=True)
         s.is_valid(raise_exception=True)
         s.save()
-        return Response({**s.data, "goal_saved": str(goal_progress(request.user, w))})
+        return Response(wallet_payload(request.user, w))
 
 
 @login_required

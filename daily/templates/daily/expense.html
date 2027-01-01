@@ -511,7 +511,8 @@ html.locked body{overflow:hidden}
 /* ===== income ===== */
 .card3d .bal{margin-bottom:6px}
 .card3d .bal.neg{color:#ffb4c0}
-.sub2{font-size:12px;opacity:.75;margin-bottom:16px}.sub2 b{font-weight:700}
+.sub2{font-size:12px;opacity:.75;margin-bottom:16px;line-height:1.6}.sub2 b{font-weight:700}
+.pill em{display:block;font-style:normal;font-size:12px;opacity:.75;margin-top:3px}
 .pill small i{width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-style:normal;font-size:11px;font-weight:800;margin-right:2px}
 .pill.inc small i{background:rgba(62,224,107,.25);color:#7ff0a6}
 .pill.exp small i{background:rgba(255,120,140,.25);color:#ffb4c0}
@@ -675,12 +676,12 @@ html.locked body{overflow:hidden}
       <div class="orb" style="width:80px;height:80px;right:60px;bottom:-30px;background:#3ee06b;animation-delay:-3s"></div>
       <div class="coin"><i>₹</i><i>₹</i></div>
       <div class="chip-m" id="cardMonth"></div>
-      <div class="lbl"><img class="bmark" src="/static/daily/icons/logo-wordmark-white.png" alt="Chilavu"><span>Balance this month</span></div>
+      <div class="lbl"><img class="bmark" src="/static/daily/icons/logo-wordmark-white.png" alt="Chilavu"><span>Current balance</span></div>
       <div class="bal" id="bal">—</div>
-      <div class="sub2">Spent today <b id="sToday">—</b> · This week <b id="sWeek">—</b></div>
+      <div class="sub2">Balance this month <b id="balM">—</b><br>Spent today <b id="sToday">—</b> · This week <b id="sWeek">—</b></div>
       <div class="row">
-        <div class="pill inc"><small><i>↓</i>Income</small><b id="sInc">—</b></div>
-        <div class="pill exp"><small><i>↑</i>Spent</small><b id="sSpent">—</b></div>
+        <div class="pill inc"><small><i>↓</i><span>Income · <span class="mon"></span></span></small><b id="sInc">—</b><em>Total <span id="tInc">—</span></em></div>
+        <div class="pill exp"><small><i>↑</i><span>Spent · <span class="mon"></span></span></small><b id="sSpent">—</b><em>Total <span id="tSpent">—</span></em></div>
       </div>
     </div></div>
 
@@ -1019,16 +1020,24 @@ function go(p){
 document.querySelectorAll(".nav [data-p]").forEach(b=>b.onclick=()=>{vib();go(b.dataset.p)});
 
 /* home */
+/* everything up to today: loaded entries + the server's totals for entries older than those */
+function renderTotals(){
+  const from=WALLET.opening_before||"",upto=L=>sum(L.filter(t=>t.date>=from&&t.date<=TODAY));
+  const inc=(+WALLET.opening_income||0)+upto(INC()),exp=(+WALLET.opening_expense||0)+upto(EXP());
+  countTo($("bal"),inc-exp);$("bal").classList.toggle("neg",inc-exp<0);
+  countTo($("tInc"),inc);countTo($("tSpent"),exp);
+}
 function renderHome(){
   const now=new Date(),h=now.getHours();
   $("greet").textContent=h<5?"Up late":h<12?"Good morning":h<17?"Good afternoon":h<21?"Good evening":"Good night";
   $("cardMonth").textContent=now.toLocaleString('en',{month:'short',year:'numeric'});
+  document.querySelectorAll(".mon").forEach(s=>s.textContent=now.toLocaleString("en",{month:"short"}));
   const E=EXP(),mk=TODAY.slice(0,7);
   const month=sum(E.filter(t=>t.date.startsWith(mk)));
   const income=sum(INC().filter(t=>t.date.startsWith(mk)));
   const wk=new Date();wk.setDate(wk.getDate()-6);const wks=iso(wk);
-  countTo($("bal"),income-month);
-  $("bal").classList.toggle("neg",income-month<0);
+  renderTotals();
+  countTo($("balM"),income-month);
   countTo($("sInc"),income);countTo($("sSpent"),month);
   countTo($("sToday"),sum(E.filter(t=>t.date===TODAY)));
   countTo($("sWeek"),sum(E.filter(t=>t.date>=wks&&t.date<=TODAY)));
@@ -1250,7 +1259,7 @@ async function save(){
     apiRaw("/api/expenses/","POST",body).then(saved=>{
       if(saved)TX=TX.map(t=>t.id===tmp.id?saved:t);sortTX();refresh();cacheData();
       if(!inc&&typeof checkBudget==="function")checkBudget();
-      if(inc&&typeof refreshWallet==="function")refreshWallet();
+      if(typeof refreshWallet==="function")refreshWallet();
     }).catch(e=>{
       if(e instanceof TypeError||!navigator.onLine){ // no network: keep it on this phone, sync later
         setOutbox([...outbox(),tmp]);updateNet();toast("Saved on this phone","It will sync when you're back online","info",null,3500);
@@ -1265,7 +1274,7 @@ async function save(){
     TX.sort((a,b)=>b.date.localeCompare(a.date)||b.created_at.localeCompare(a.created_at));
     closeSheet();const fb=document.querySelector(".fab").getBoundingClientRect();if(!S.id)confetti(fb.left+fb.width/2,fb.top);toast(S.id?"Entry updated":(inc?"Income added":"Spend added"),`${name} · ${inc?"+":""}${money(amount)}`);refresh();
     if(!inc&&typeof checkBudget==="function")setTimeout(checkBudget,1200);
-    if(inc&&typeof refreshWallet==="function")refreshWallet();
+    if(typeof refreshWallet==="function")refreshWallet();
   }catch(e){
     // no network: keep new entries on this phone and sync later
     if(!S.id&&(e instanceof TypeError||!navigator.onLine)&&typeof queueOffline==="function"){closeSheet();queueOffline(body);return}
@@ -1281,7 +1290,7 @@ function softDelete(id){
   const idx=TX.findIndex(t=>t.id===id);if(idx<0)return;
   const item=TX[idx];TX.splice(idx,1);refresh();
   const timer=setTimeout(async()=>{pendingDel.delete(id);
-    try{await api(`/api/expenses/${id}/`,"DELETE")}catch(e){TX.push(item);sortTX();refresh();toast("Could not delete","It has been restored","err")}},4500);
+    try{await api(`/api/expenses/${id}/`,"DELETE");refreshWallet()}catch(e){TX.push(item);sortTX();refresh();toast("Could not delete","It has been restored","err")}},4500);
   pendingDel.set(id,timer);
   toast("Deleted "+(item.note||"entry"),money(item.amount),"del",{label:"Undo",fn:()=>{
     clearTimeout(pendingDel.get(id));pendingDel.delete(id);TX.push(item);sortTX();refresh();toast("Restored",item.note||"","info")}},4500);
@@ -1490,7 +1499,7 @@ const fmt0=n=>money(Math.round(n));
 
 /* ---------- savings goal + recovery banner (Home) ---------- */
 let HAS_RECOVERY=true;
-async function refreshWallet(){try{WALLET=await api("/api/wallet/");renderExtras()}catch(e){}}
+async function refreshWallet(){try{WALLET=await api("/api/wallet/");renderTotals();renderExtras()}catch(e){}}
 function renderExtras(){
   const G=+WALLET.goal_amount||0,box=$("goalBox");
   if(G>0){
@@ -1836,7 +1845,7 @@ async function syncOutbox(){
     try{const saved=await api("/api/expenses/","POST",body);TX=TX.map(t=>t.id===id?saved:t);setOutbox(outbox().filter(x=>x.id!==id));done++}
     catch(e){break}
   }
-  syncing=false;if(done){sortTX();refresh();toast("Synced",`${done} offline ${done>1?"entries":"entry"} saved`);cacheData()}
+  syncing=false;if(done){sortTX();refresh();toast("Synced",`${done} offline ${done>1?"entries":"entry"} saved`);cacheData();refreshWallet()}
   updateNet();
 }
 function cacheData(){try{lsSet("cacheTX",JSON.stringify(TX.filter(t=>!t.pending)));lsSet("cacheWallet",JSON.stringify(WALLET))}catch(e){}}
